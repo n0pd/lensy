@@ -1,6 +1,8 @@
 import { useEffect } from "react";
 import { convertFileSrc } from "@tauri-apps/api/tauri";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { PhotoSummary } from "../types/photo";
+import { Button } from "./ui/button";
 import {
   Dialog,
   DialogContent,
@@ -11,19 +13,32 @@ import {
 interface PhotoDetailModalProps {
   photo: PhotoSummary;
   onClose: () => void;
+  onNavigate?: (direction: 'prev' | 'next') => void;
+  hasPrev?: boolean;
+  hasNext?: boolean;
 }
 
-export function PhotoDetailModal({ photo, onClose }: PhotoDetailModalProps) {
+export function PhotoDetailModal({
+  photo,
+  onClose,
+  onNavigate,
+  hasPrev = false,
+  hasNext = false,
+}: PhotoDetailModalProps) {
   useEffect(() => {
-    const handleEscape = (e: KeyboardEvent) => {
+    const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         onClose();
+      } else if (e.key === "ArrowLeft" && hasPrev && onNavigate) {
+        onNavigate('prev');
+      } else if (e.key === "ArrowRight" && hasNext && onNavigate) {
+        onNavigate('next');
       }
     };
 
-    window.addEventListener("keydown", handleEscape);
-    return () => window.removeEventListener("keydown", handleEscape);
-  }, [onClose]);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose, onNavigate, hasPrev, hasNext]);
 
   const formatFileSize = (bytes: number | null): string => {
     if (bytes === null) return "Unknown";
@@ -36,7 +51,33 @@ export function PhotoDetailModal({ photo, onClose }: PhotoDetailModalProps) {
     <Dialog open={true} onOpenChange={onClose}>
       <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{photo.filename}</DialogTitle>
+          <DialogTitle className="flex items-center justify-between">
+            <span>{photo.filename}</span>
+            <div className="flex items-center gap-2">
+              {onNavigate && (
+                <>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => onNavigate('prev')}
+                    disabled={!hasPrev}
+                    title="前の写真 (←)"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => onNavigate('next')}
+                    disabled={!hasNext}
+                    title="次の写真 (→)"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                </>
+              )}
+            </div>
+          </DialogTitle>
         </DialogHeader>
 
         <div className="space-y-4">

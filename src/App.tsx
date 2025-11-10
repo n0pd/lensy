@@ -1,158 +1,108 @@
-import { useState } from "react";
-import { invoke } from "@tauri-apps/api/tauri";
+import { useState, useEffect } from "react";
+import { Settings as SettingsIcon, Image, TestTube } from "lucide-react";
 import { IntegrationTest } from "./components/IntegrationTest";
 import { PhotoGrid } from "./components/PhotoGrid";
 import { Settings } from "./components/Settings";
+import { ModeToggle } from "./components/ModeToggle";
+import { Button } from "./components/ui/button";
+import { Toaster } from "./components/ui/sonner";
+
+const isDev = import.meta.env.DEV;
 
 function App() {
-  const [currentView, setCurrentView] = useState<"home" | "photos" | "settings" | "tests">("home");
-  const [greeting, setGreeting] = useState("");
+  const [currentView, setCurrentView] = useState<"photos" | "settings" | "tests">("photos");
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/v1/guides/features/command
-    try {
-      const response = await invoke<string>("greet", { name: "Lensy" });
-      setGreeting(response);
-    } catch (error) {
-      console.error("Error calling greet command:", error);
-      setGreeting("Tauri backend is ready!");
-    }
-  }
+  // キーボードショートカット
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Ctrl/Cmd + , で設定画面を開く
+      if ((e.ctrlKey || e.metaKey) && e.key === ',') {
+        e.preventDefault();
+        setCurrentView("settings");
+      }
+      // Ctrl/Cmd + 1 で写真画面を開く
+      if ((e.ctrlKey || e.metaKey) && e.key === '1') {
+        e.preventDefault();
+        setCurrentView("photos");
+      }
+    };
 
-  if (currentView === "tests") {
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
+  // Empty Stateからの設定画面遷移
+  useEffect(() => {
+    const handleNavigateToSettings = () => {
+      setCurrentView("settings");
+    };
+
+    window.addEventListener('navigate-to-settings', handleNavigateToSettings);
+    return () => window.removeEventListener('navigate-to-settings', handleNavigateToSettings);
+  }, []);
+
+  // デバッグモード時のみテストビューを表示
+  if (currentView === "tests" && isDev) {
     return <IntegrationTest />;
   }
 
-  if (currentView === "settings") {
-    return (
-      <div className="min-h-screen bg-background">
-        <header className="border-b">
-          <div className="container mx-auto px-4 py-4 flex items-center justify-between">
-            <h1 className="text-2xl font-bold">Lensy - Settings</h1>
-            <button
-              onClick={() => setCurrentView("home")}
-              className="px-4 py-2 bg-secondary hover:bg-secondary/80 rounded-lg transition"
-            >
-              ← Back to Home
-            </button>
-          </div>
-        </header>
-        <main>
-          <Settings />
-        </main>
-      </div>
-    );
-  }
-
-  if (currentView === "photos") {
-    return (
-      <div className="min-h-screen bg-background">
-        <header className="border-b">
-          <div className="container mx-auto px-4 py-4 flex items-center justify-between">
-            <h1 className="text-2xl font-bold">Lensy - Photo Gallery</h1>
-            <button
-              onClick={() => setCurrentView("home")}
-              className="px-4 py-2 bg-secondary hover:bg-secondary/80 rounded-lg transition"
-            >
-              ← Back to Home
-            </button>
-          </div>
-        </header>
-        <main>
-          <PhotoGrid />
-        </main>
-      </div>
-    );
-  }
-
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 dark:from-gray-900 dark:to-gray-800">
-      <div className="container mx-auto px-4 py-16">
-        <div className="max-w-2xl mx-auto text-center">
-          <h1 className="text-6xl font-bold text-gray-900 dark:text-white mb-4">
-            Welcome to Lensy
-          </h1>
-          <p className="text-xl text-gray-600 dark:text-gray-300 mb-8">
-            VRChat Photo Manager with VirtualLens2 Support
-          </p>
+    <div className="min-h-screen bg-background">
+      {/* ヘッダー */}
+      <header className="border-b sticky top-0 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 z-50">
+        <div className="container mx-auto px-4 py-3 flex items-center justify-between">
+          <div className="flex items-center gap-6">
+            <h1 className="text-2xl font-bold">Lensy</h1>
 
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl p-8 mb-8">
-            <h2 className="text-2xl font-semibold text-gray-800 dark:text-white mb-4">
-              Hello, World! 🎉
-            </h2>
-            <p className="text-gray-600 dark:text-gray-300 mb-6">
-              This is a minimal Tauri + React + TypeScript + Bun setup
-            </p>
-
-            <div className="flex gap-4 justify-center mb-6">
-              <button
-                onClick={greet}
-                className="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg shadow-md transition duration-200 ease-in-out transform hover:scale-105"
-              >
-                Test Tauri Backend
-              </button>
-
-              <button
+            {/* ナビゲーション */}
+            <nav className="flex items-center gap-2">
+              <Button
+                variant={currentView === "photos" ? "default" : "ghost"}
+                size="sm"
                 onClick={() => setCurrentView("photos")}
-                className="px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg shadow-md transition duration-200 ease-in-out transform hover:scale-105"
+                className="gap-2"
               >
-                View Photos
-              </button>
+                <Image className="h-4 w-4" />
+                Photos
+              </Button>
 
-              <button
+              <Button
+                variant={currentView === "settings" ? "default" : "ghost"}
+                size="sm"
                 onClick={() => setCurrentView("settings")}
-                className="px-6 py-3 bg-purple-600 hover:bg-purple-700 text-white font-semibold rounded-lg shadow-md transition duration-200 ease-in-out transform hover:scale-105"
+                className="gap-2"
               >
+                <SettingsIcon className="h-4 w-4" />
                 Settings
-              </button>
+              </Button>
 
-              <button
-                onClick={() => setCurrentView("tests")}
-                className="px-6 py-3 bg-green-600 hover:bg-green-700 text-white font-semibold rounded-lg shadow-md transition duration-200 ease-in-out transform hover:scale-105"
-              >
-                Run Integration Tests
-              </button>
-            </div>
-
-            {greeting && (
-              <div className="mt-6 p-4 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg">
-                <p className="text-green-800 dark:text-green-200 font-medium">
-                  {greeting}
-                </p>
-              </div>
-            )}
+              {isDev && (
+                <Button
+                  variant={currentView === "tests" ? "default" : "ghost"}
+                  size="sm"
+                  onClick={() => setCurrentView("tests")}
+                  className="gap-2"
+                >
+                  <TestTube className="h-4 w-4" />
+                  Tests
+                </Button>
+              )}
+            </nav>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
-              <h3 className="text-lg font-semibold text-gray-800 dark:text-white mb-2">
-                ⚡ Fast
-              </h3>
-              <p className="text-gray-600 dark:text-gray-300 text-sm">
-                Built with Bun for ultra-fast development
-              </p>
-            </div>
-
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
-              <h3 className="text-lg font-semibold text-gray-800 dark:text-white mb-2">
-                🎨 Modern
-              </h3>
-              <p className="text-gray-600 dark:text-gray-300 text-sm">
-                Tailwind CSS & shadcn/ui components
-              </p>
-            </div>
-
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
-              <h3 className="text-lg font-semibold text-gray-800 dark:text-white mb-2">
-                🦀 Powerful
-              </h3>
-              <p className="text-gray-600 dark:text-gray-300 text-sm">
-                Rust backend with Tauri framework
-              </p>
-            </div>
+          <div className="flex items-center gap-2">
+            <ModeToggle />
           </div>
         </div>
-      </div>
+      </header>
+
+      {/* メインコンテンツ */}
+      <main>
+        {currentView === "photos" && <PhotoGrid />}
+        {currentView === "settings" && <Settings />}
+      </main>
+
+      <Toaster />
     </div>
   );
 }
