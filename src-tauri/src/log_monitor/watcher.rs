@@ -26,10 +26,14 @@ pub struct LogMonitorConfig {
 
 impl Default for LogMonitorConfig {
     fn default() -> Self {
+        // %LOCALAPPDATA% points to C:\Users\{user}\AppData\Local
+        // VRChat logs are in LocalLow, so we need to go up one level and into LocalLow
         let directory = std::env::var("LOCALAPPDATA")
             .map(|base| {
                 PathBuf::from(base)
-                    .join("Low")
+                    .parent()
+                    .expect("LOCALAPPDATA should have a parent")
+                    .join("LocalLow")
                     .join("VRChat")
                     .join("VRChat")
             })
@@ -249,6 +253,14 @@ async fn perform_scan(
             *cursor = 0;
             continue;
         }
+        
+        // Log when we start reading a new file or find new lines
+        if *cursor == 0 {
+            info!(file = %path.display(), "Started monitoring log file");
+        } else if !lines.is_empty() {
+            debug!(file = %path.display(), new_lines = lines.len(), "Read new lines from log file");
+        }
+        
         *cursor = next_offset;
 
         for line in lines {
@@ -257,6 +269,12 @@ async fn perform_scan(
                     log_file: path.clone(),
                     screenshot,
                 };
+
+                info!(
+                    file = %path.display(),
+                    screenshot_path = %event.screenshot.local_path.display(),
+                    "Screenshot event detected"
+                );
 
                 {
                     let mut guard = state.write();
