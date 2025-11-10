@@ -12,6 +12,7 @@
     "tauri:build": "tauri build"
   },
   "dependencies": {
+    "@radix-ui/react-dialog": "^1.1.15",
     "@tauri-apps/api": "^1.6.0",
     "@types/node": "^24.10.0",
     "class-variance-authority": "^0.7.0",

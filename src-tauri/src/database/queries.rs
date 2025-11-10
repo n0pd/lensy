@@ -313,6 +313,21 @@ pub fn update_tag(
     Ok(())
 }
 
+pub fn update_photo_thumbnail(
+    conn: &Connection,
+    photo_id: i64,
+    thumbnail_path: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE photos SET thumbnail_path = ?2 WHERE id = ?1",
+        params![photo_id, thumbnail_path],
+    )?;
+
+    ensure!(conn.changes() > 0, "photo with id {} does not exist", photo_id);
+
+    Ok(())
+}
+
 pub fn delete_tag(conn: &Connection, tag_id: i64) -> Result<()> {
     conn.execute("DELETE FROM tags WHERE id = ?1", params![tag_id])?;
     ensure!(conn.changes() > 0, "tag with id {} does not exist", tag_id);

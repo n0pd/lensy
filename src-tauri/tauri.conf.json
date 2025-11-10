@@ -28,6 +28,13 @@
           "$PICTURE/**"
         ]
       },
+      "protocol": {
+        "asset": true,
+        "assetScope": [
+          "$LOCALDATA/**",
+          "$PICTURE/**"
+        ]
+      },
       "dialog": {
         "all": true
       },
