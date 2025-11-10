@@ -67,7 +67,8 @@ fn run() -> Result<()> {
             commands::get_camera_snapshot,
             commands::get_latest_log_event,
             commands::generate_thumbnail,
-            commands::get_thumbnail_path
+            commands::get_thumbnail_path,
+            commands::regenerate_all_thumbnails
         ])
         .run(tauri::generate_context!())?;
 

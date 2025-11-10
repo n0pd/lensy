@@ -92,13 +92,25 @@ pub fn get_photos(
     state: State<'_, AppState>,
     limit: Option<usize>,
 ) -> CommandResult<Vec<PhotoSummary>> {
+    use std::path::Path;
+    
     let limit = limit.unwrap_or(DEFAULT_PHOTO_LIMIT);
     let records = state
         .database()
         .with_connection(|conn| queries::list_recent_photos(conn, limit))
         .map_err(CommandError::from)?;
 
-    Ok(records.into_iter().map(PhotoSummary::from).collect())
+    // Filter out photos whose files don't exist
+    let existing_photos: Vec<PhotoSummary> = records
+        .into_iter()
+        .filter(|record| {
+            let path = Path::new(&record.filepath);
+            path.exists()
+        })
+        .map(PhotoSummary::from)
+        .collect();
+
+    Ok(existing_photos)
 }
 
 #[tauri::command]
@@ -372,4 +384,49 @@ pub async fn get_thumbnail_path(photo_path: String) -> CommandResult<Option<Stri
         .map_err(CommandError::from)?;
     
     Ok(thumbnail_path.map(|p| p.display().to_string()))
+}
+
+#[tauri::command]
+pub async fn regenerate_all_thumbnails(state: State<'_, AppState>) -> CommandResult<usize> {
+    use std::path::PathBuf;
+    use crate::thumbnail::{generate_thumbnail, ThumbnailConfig};
+    
+    let config = ThumbnailConfig::default();
+    
+    // Get all photos from database
+    let photos = state
+        .database()
+        .with_connection(|conn| queries::list_recent_photos(conn, 10000))
+        .map_err(CommandError::from)?;
+    
+    let mut count = 0;
+    
+    for photo in photos {
+        let path = PathBuf::from(&photo.filepath);
+        
+        // Check if file exists
+        if !path.exists() {
+            continue;
+        }
+        
+        // Generate thumbnail
+        match generate_thumbnail(&path, &config).await {
+            Ok(thumbnail_path) => {
+                // Update database with thumbnail path
+                let thumbnail_str = thumbnail_path.display().to_string();
+                let result = state.database().with_connection(|conn| {
+                    queries::update_photo_thumbnail(conn, photo.id, Some(&thumbnail_str))
+                });
+                
+                if result.is_ok() {
+                    count += 1;
+                }
+            }
+            Err(e) => {
+                eprintln!("Failed to generate thumbnail for {}: {}", photo.filepath.display(), e);
+            }
+        }
+    }
+    
+    Ok(count)
 }
