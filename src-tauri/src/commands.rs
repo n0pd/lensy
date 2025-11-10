@@ -46,6 +46,7 @@ pub struct PhotoSummary {
     pub computed: ComputedParameters,
     pub settings: CameraSettings,
     pub metadata: FileMetadataDto,
+    pub thumbnail_path: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -285,6 +286,7 @@ impl From<PhotoRecord> for PhotoSummary {
             computed: record.computed,
             settings: record.settings,
             metadata: FileMetadataDto::from(record.metadata),
+            thumbnail_path: record.thumbnail_path,
             created_at: format_timestamp(record.created_at),
             updated_at: format_timestamp(record.updated_at),
         }
@@ -340,4 +342,34 @@ fn format_timestamp(timestamp: DateTime<Utc>) -> String {
 #[tauri::command]
 pub fn greet(name: &str) -> String {
     format!("Hello, {}! Welcome to Lensy - VRChat Photo Manager 🎉", name)
+}
+
+#[tauri::command]
+pub async fn generate_thumbnail(photo_path: String) -> CommandResult<String> {
+    use std::path::PathBuf;
+    use crate::thumbnail::{generate_thumbnail, ThumbnailConfig};
+
+    let path = PathBuf::from(photo_path);
+    let config = ThumbnailConfig::default();
+    
+    let thumbnail_path = generate_thumbnail(&path, &config)
+        .await
+        .map_err(CommandError::from)?;
+    
+    Ok(thumbnail_path.display().to_string())
+}
+
+#[tauri::command]
+pub async fn get_thumbnail_path(photo_path: String) -> CommandResult<Option<String>> {
+    use std::path::PathBuf;
+    use crate::thumbnail::{thumbnail_exists, ThumbnailConfig};
+
+    let path = PathBuf::from(photo_path);
+    let config = ThumbnailConfig::default();
+    
+    let thumbnail_path = thumbnail_exists(&path, &config)
+        .await
+        .map_err(CommandError::from)?;
+    
+    Ok(thumbnail_path.map(|p| p.display().to_string()))
 }

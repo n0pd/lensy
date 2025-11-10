@@ -14,7 +14,7 @@ const PHOTO_COLUMN_LIST: &str = "id, filepath, filename, taken_at, \
      zoom_min, zoom_max, aperture_min, aperture_max, exposure_range, distance_min, distance_max, \
      focal_length, f_number, exposure_compensation, focus_distance, \
      af_mode, af_speed, tracking_speed, focus_lock, stabilizer, position_mode, \
-     filesize, width, height, created_at, updated_at";
+     filesize, width, height, thumbnail_path, created_at, updated_at";
 
 const UPSERT_PHOTO_SQL: &str = r#"
 INSERT INTO photos (
@@ -44,7 +44,8 @@ INSERT INTO photos (
     position_mode,
     filesize,
     width,
-    height
+    height,
+    thumbnail_path
 ) VALUES (
     :filepath,
     :filename,
@@ -72,7 +73,8 @@ INSERT INTO photos (
     :position_mode,
     :filesize,
     :width,
-    :height
+    :height,
+    :thumbnail_path
 )
 ON CONFLICT(filepath) DO UPDATE SET
     filename = excluded.filename,
@@ -101,6 +103,7 @@ ON CONFLICT(filepath) DO UPDATE SET
     filesize = COALESCE(excluded.filesize, photos.filesize),
     width = COALESCE(excluded.width, photos.width),
     height = COALESCE(excluded.height, photos.height),
+    thumbnail_path = COALESCE(excluded.thumbnail_path, photos.thumbnail_path),
     updated_at = CURRENT_TIMESTAMP;
 "#;
 
@@ -113,6 +116,7 @@ pub struct PhotoInsert<'a> {
     pub filesize: Option<u64>,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    pub thumbnail_path: Option<&'a str>,
 }
 
 #[derive(Clone, Debug)]
@@ -126,6 +130,7 @@ pub struct PhotoRecord {
     pub computed: ComputedParameters,
     pub settings: CameraSettings,
     pub metadata: FileMetadata,
+    pub thumbnail_path: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -200,6 +205,7 @@ pub fn upsert_photo(conn: &Connection, photo: &PhotoInsert<'_>) -> Result<i64> {
             ":filesize": filesize,
             ":width": width,
             ":height": height,
+            ":thumbnail_path": photo.thumbnail_path,
         },
     )?;
 
@@ -403,6 +409,7 @@ fn map_photo_row(row: &Row<'_>) -> rusqlite::Result<PhotoRecord> {
         computed,
         settings,
         metadata,
+        thumbnail_path: row.get("thumbnail_path")?,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
     })
