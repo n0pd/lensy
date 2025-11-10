@@ -9,6 +9,7 @@ use crate::database::queries::{self, PhotoInsert};
 use crate::database::Database;
 use crate::log_monitor::LogEvent;
 use crate::osc::params::CameraSnapshot;
+use crate::thumbnail::{generate_thumbnail, ThumbnailConfig};
 
 const EXPECTED_IMAGE_FORMATS: &[ImageFormat] = &[ImageFormat::Png, ImageFormat::Jpeg];
 
@@ -39,6 +40,19 @@ pub async fn ingest_log_event(
         }
     };
 
+    // Generate thumbnail
+    let thumbnail_path = if metadata.is_some() {
+        match generate_thumbnail(path, &ThumbnailConfig::default()).await {
+            Ok(thumb_path) => Some(thumb_path.to_string_lossy().to_string()),
+            Err(err) => {
+                warn!(error = %err, file = %path.display(), "Failed to generate thumbnail");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let photo = PhotoInsert {
         filepath: path,
         filename: &filename,
@@ -47,6 +61,7 @@ pub async fn ingest_log_event(
         filesize,
         width,
         height,
+        thumbnail_path: thumbnail_path.as_deref(),
     };
 
     let photo_id = database.with_connection(|conn| queries::upsert_photo(conn, &photo))?;
