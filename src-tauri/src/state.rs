@@ -1,10 +1,13 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use parking_lot::Mutex;
 use serde::Serialize;
-use tracing::{debug, info};
+use tokio::{sync::broadcast::error::RecvError, task::JoinHandle};
+use tracing::{debug, error, info, warn};
 
 use crate::database::Database;
+use crate::ingest;
 use crate::log_monitor::{LogMonitor, LogMonitorConfig, LogMonitorError};
 use crate::osc::{OscListener, OscListenerConfig, OscListenerError};
 
@@ -17,6 +20,7 @@ struct AppStateInner {
     database: Database,
     osc_listener: Arc<OscListener>,
     log_monitor: Arc<LogMonitor>,
+    photo_ingest_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl AppState {
@@ -30,6 +34,7 @@ impl AppState {
                 database,
                 osc_listener,
                 log_monitor,
+                photo_ingest_task: Mutex::new(None),
             }),
         })
     }
@@ -73,10 +78,20 @@ impl AppState {
             Err(err) => return Err(err).context("failed to start log monitor"),
         }
 
+        self.ensure_photo_ingest_task();
+
         Ok(())
     }
 
     pub async fn stop_services(&self) -> Result<()> {
+        let ingest_handle = { self.inner.photo_ingest_task.lock().take() };
+        if let Some(handle) = ingest_handle {
+            handle.abort();
+            if let Err(err) = handle.await {
+                debug!(error = %err, "Photo ingest task terminated with error");
+            }
+        }
+
         self.inner
             .log_monitor
             .stop()
@@ -89,6 +104,46 @@ impl AppState {
             .context("failed to stop OSC listener")?;
         info!("Background services stopped");
         Ok(())
+    }
+
+    fn ensure_photo_ingest_task(&self) {
+        let mut guard = self.inner.photo_ingest_task.lock();
+        if guard.is_some() {
+            return;
+        }
+
+        let mut receiver = self.inner.log_monitor.subscribe();
+        let state = self.clone();
+
+        let handle = tokio::spawn(async move {
+            loop {
+                match receiver.recv().await {
+                    Ok(event) => {
+                        let snapshot = state.osc_listener().latest_snapshot();
+                        if let Err(err) =
+                            ingest::ingest_log_event(state.database(), &event, &snapshot).await
+                        {
+                            error!(
+                                error = %err,
+                                file = %event.screenshot.local_path.display(),
+                                "Failed to ingest screenshot"
+                            );
+                        } else {
+                            debug!(file = %event.screenshot.local_path.display(), "Ingested screenshot" );
+                        }
+                    }
+                    Err(RecvError::Closed) => {
+                        debug!("Photo ingest receiver closed");
+                        break;
+                    }
+                    Err(RecvError::Lagged(skipped)) => {
+                        warn!(skipped, "Photo ingest receiver lagged; skipping events");
+                    }
+                }
+            }
+        });
+
+        *guard = Some(handle);
     }
 }
 
