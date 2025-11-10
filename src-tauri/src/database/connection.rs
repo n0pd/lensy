@@ -33,15 +33,15 @@ impl Database {
     pub fn open(config: DatabaseConfig) -> Result<Self> {
         if let Some(parent) = config.path.parent() {
             std::fs::create_dir_all(parent).with_context(|| {
-                format!(
-                    "Failed to create database directory: {}",
-                    parent.display()
-                )
+                format!("Failed to create database directory: {}", parent.display())
             })?;
         }
 
         let connection = Connection::open(&config.path).with_context(|| {
-            format!("Failed to open SQLite database at {}", config.path.display())
+            format!(
+                "Failed to open SQLite database at {}",
+                config.path.display()
+            )
         })?;
 
         schema::enable_pragmas(&connection)

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use serde::Serialize;
 use tracing::{debug, info};
 
 use crate::database::Database;
@@ -45,6 +46,18 @@ impl AppState {
         Arc::clone(&self.inner.log_monitor)
     }
 
+    pub fn monitoring_status(&self) -> MonitoringStatus {
+        let osc_listener = &self.inner.osc_listener;
+        let log_monitor = &self.inner.log_monitor;
+
+        MonitoringStatus {
+            osc_running: osc_listener.is_running(),
+            osc_local_addr: osc_listener.local_addr().map(|addr| addr.to_string()),
+            log_running: log_monitor.is_running(),
+            log_directory: log_monitor.directory().display().to_string(),
+        }
+    }
+
     pub async fn start_services(&self) -> Result<()> {
         match self.inner.osc_listener.start().await {
             Ok(()) => info!("OSC listener started"),
@@ -77,4 +90,12 @@ impl AppState {
         info!("Background services stopped");
         Ok(())
     }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct MonitoringStatus {
+    pub osc_running: bool,
+    pub osc_local_addr: Option<String>,
+    pub log_running: bool,
+    pub log_directory: String,
 }

@@ -134,6 +134,10 @@ impl OscListener {
     pub fn local_addr(&self) -> Option<SocketAddr> {
         *self.bound_addr.read()
     }
+
+    pub fn is_running(&self) -> bool {
+        self.task_handle.lock().is_some()
+    }
 }
 
 async fn run_listener(

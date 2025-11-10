@@ -152,6 +152,10 @@ impl LogMonitor {
     pub fn directory(&self) -> &Path {
         &self.config.directory
     }
+
+    pub fn is_running(&self) -> bool {
+        self.task_handle.lock().is_some()
+    }
 }
 
 async fn run_monitor(
