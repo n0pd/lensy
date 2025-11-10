@@ -2,9 +2,10 @@ import { useState } from "react";
 import { invoke } from "@tauri-apps/api/tauri";
 import { IntegrationTest } from "./components/IntegrationTest";
 import { PhotoGrid } from "./components/PhotoGrid";
+import { Settings } from "./components/Settings";
 
 function App() {
-  const [currentView, setCurrentView] = useState<"home" | "photos" | "tests">("home");
+  const [currentView, setCurrentView] = useState<"home" | "photos" | "settings" | "tests">("home");
   const [greeting, setGreeting] = useState("");
 
   async function greet() {
@@ -20,6 +21,27 @@ function App() {
 
   if (currentView === "tests") {
     return <IntegrationTest />;
+  }
+
+  if (currentView === "settings") {
+    return (
+      <div className="min-h-screen bg-background">
+        <header className="border-b">
+          <div className="container mx-auto px-4 py-4 flex items-center justify-between">
+            <h1 className="text-2xl font-bold">Lensy - Settings</h1>
+            <button
+              onClick={() => setCurrentView("home")}
+              className="px-4 py-2 bg-secondary hover:bg-secondary/80 rounded-lg transition"
+            >
+              ← Back to Home
+            </button>
+          </div>
+        </header>
+        <main>
+          <Settings />
+        </main>
+      </div>
+    );
   }
 
   if (currentView === "photos") {
@@ -75,6 +97,13 @@ function App() {
                 className="px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg shadow-md transition duration-200 ease-in-out transform hover:scale-105"
               >
                 View Photos
+              </button>
+
+              <button
+                onClick={() => setCurrentView("settings")}
+                className="px-6 py-3 bg-purple-600 hover:bg-purple-700 text-white font-semibold rounded-lg shadow-md transition duration-200 ease-in-out transform hover:scale-105"
+              >
+                Settings
               </button>
 
               <button
