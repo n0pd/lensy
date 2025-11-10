@@ -80,7 +80,7 @@ impl Default for PathsConfig {
     fn default() -> Self {
         Self {
             vrchat_photos: "%USERPROFILE%/Pictures/VRChat".to_string(),
-            vrchat_log: "%LOCALAPPDATA%/Low/VRChat/VRChat".to_string(),
+            vrchat_log: "%LOCALAPPDATA%Low/VRChat/VRChat".to_string(),
             database: "%LOCALAPPDATA%/lensy/photos.db".to_string(),
         }
     }
