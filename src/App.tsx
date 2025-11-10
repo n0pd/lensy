@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/tauri";
+import { IntegrationTest } from "./components/IntegrationTest";
 
 function App() {
+  const [showTests, setShowTests] = useState(false);
   const [greeting, setGreeting] = useState("");
 
   async function greet() {
@@ -13,6 +15,10 @@ function App() {
       console.error("Error calling greet command:", error);
       setGreeting("Tauri backend is ready!");
     }
+  }
+
+  if (showTests) {
+    return <IntegrationTest />;
   }
 
   return (
@@ -34,12 +40,21 @@ function App() {
               This is a minimal Tauri + React + TypeScript + Bun setup
             </p>
 
-            <button
-              onClick={greet}
-              className="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg shadow-md transition duration-200 ease-in-out transform hover:scale-105"
-            >
-              Test Tauri Backend
-            </button>
+            <div className="flex gap-4 justify-center mb-6">
+              <button
+                onClick={greet}
+                className="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg shadow-md transition duration-200 ease-in-out transform hover:scale-105"
+              >
+                Test Tauri Backend
+              </button>
+
+              <button
+                onClick={() => setShowTests(true)}
+                className="px-6 py-3 bg-green-600 hover:bg-green-700 text-white font-semibold rounded-lg shadow-md transition duration-200 ease-in-out transform hover:scale-105"
+              >
+                Run Integration Tests
+              </button>
+            </div>
 
             {greeting && (
               <div className="mt-6 p-4 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg">
