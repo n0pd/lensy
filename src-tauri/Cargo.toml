@@ -20,6 +20,11 @@ tokio = { version = "1.35", features = ["macros", "rt-multi-thread", "sync", "ne
 tracing = "0.1"
 notify = "6"
 regex = "1.10"
+tauri = { version = "1.5", features = [] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
 tempfile = "3.10"
+
+[build-dependencies]
+tauri-build = { version = "1.5", features = [] }
