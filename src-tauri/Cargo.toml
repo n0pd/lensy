@@ -20,12 +20,16 @@ tokio = { version = "1.35", features = ["macros", "rt-multi-thread", "sync", "ne
 tracing = "0.1"
 notify = "6"
 regex = "1.10"
-tauri = { version = "1.5", features = [ "dialog-all", "fs-read-dir", "fs-write-file", "fs-create-dir", "shell-open", "fs-remove-file", "notification-all", "fs-read-file"] }
+tauri = { version = "1", features = [ "dialog-all", "fs-read-dir", "fs-write-file", "fs-create-dir", "shell-open", "fs-remove-file", "notification-all", "fs-read-file"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 image = { version = "0.24", default-features = false, features = ["jpeg", "png"] }
+
+# Security fix: Force glib to >= 0.20.0 to avoid RUSTSEC-2024-0413
+[target.'cfg(target_os = "linux")'.dependencies]
+glib = "0.20"
 
 [dev-dependencies]
 tempfile = "3.10"
 
 [build-dependencies]
-tauri-build = { version = "1.5", features = [] }
+tauri-build = { version = "1", features = [] }
