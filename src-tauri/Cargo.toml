@@ -22,6 +22,7 @@ notify = "6"
 regex = "1.10"
 tauri = { version = "1.5", features = [] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+image = { version = "0.24", default-features = false, features = ["jpeg", "png"] }
 
 [dev-dependencies]
 tempfile = "3.10"
