@@ -1,3 +1,5 @@
+pub mod commands;
+pub mod config;
 pub mod database;
 pub mod log_monitor;
 pub mod osc;

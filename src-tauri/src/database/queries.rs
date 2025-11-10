@@ -1,21 +1,15 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{named_params, params, Connection, OptionalExtension, Row};
 
 use crate::osc::params::{
-    AfMode,
-    CameraSettings,
-    CameraSnapshot,
-    ComputedParameters,
-    NormalizedParameters,
-    RangeParameters,
-    StabilizerMode,
+    AfMode, CameraSettings, CameraSnapshot, ComputedParameters, NormalizedParameters,
+    RangeParameters, StabilizerMode,
 };
 
-const PHOTO_COLUMN_LIST: &str =
-    "id, filepath, filename, taken_at, \
+const PHOTO_COLUMN_LIST: &str = "id, filepath, filename, taken_at, \
      zoom_normalized, aperture_normalized, exposure_normalized, distance_normalized, \
      zoom_min, zoom_max, aperture_min, aperture_max, exposure_range, distance_min, distance_max, \
      focal_length, f_number, exposure_compensation, focus_distance, \
@@ -168,12 +162,7 @@ pub fn upsert_photo(conn: &Connection, photo: &PhotoInsert<'_>) -> Result<i64> {
         .settings
         .focus_lock
         .map(|value| if value { 1_i64 } else { 0_i64 });
-    let af_mode = photo
-        .snapshot
-        .settings
-        .af_mode
-        .as_ref()
-        .map(af_mode_to_str);
+    let af_mode = photo.snapshot.settings.af_mode.as_ref().map(af_mode_to_str);
     let stabilizer = photo
         .snapshot
         .settings
@@ -237,7 +226,9 @@ pub fn get_photo_by_path(conn: &Connection, path: &Path) -> Result<Option<PhotoR
         "SELECT {} FROM photos WHERE filepath = ?1",
         PHOTO_COLUMN_LIST
     ))?;
-    let result = stmt.query_row([path_str.as_ref()], map_photo_row).optional()?;
+    let result = stmt
+        .query_row([path_str.as_ref()], map_photo_row)
+        .optional()?;
     Ok(result)
 }
 
@@ -268,7 +259,8 @@ pub fn upsert_tag(conn: &Connection, name: &str, color: Option<&str>) -> Result<
 }
 
 pub fn list_tags(conn: &Connection) -> Result<Vec<TagRecord>> {
-    let mut stmt = conn.prepare("SELECT id, name, color, created_at FROM tags ORDER BY name ASC")?;
+    let mut stmt =
+        conn.prepare("SELECT id, name, color, created_at FROM tags ORDER BY name ASC")?;
     let mut rows = stmt.query([])?;
     let mut tags = Vec::new();
     while let Some(row) = rows.next()? {
@@ -280,6 +272,45 @@ pub fn list_tags(conn: &Connection) -> Result<Vec<TagRecord>> {
         });
     }
     Ok(tags)
+}
+
+pub fn get_tag_by_id(conn: &Connection, tag_id: i64) -> Result<Option<TagRecord>> {
+    let mut stmt = conn.prepare("SELECT id, name, color, created_at FROM tags WHERE id = ?1")?;
+    let record = stmt
+        .query_row([tag_id], |row| {
+            Ok(TagRecord {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                color: row.get(2)?,
+                created_at: row.get(3)?,
+            })
+        })
+        .optional()?;
+    Ok(record)
+}
+
+pub fn update_tag(
+    conn: &Connection,
+    tag_id: i64,
+    name: Option<&str>,
+    color: Option<&str>,
+) -> Result<()> {
+    ensure!(name.is_some() || color.is_some(), "no updates supplied");
+
+    conn.execute(
+        "UPDATE tags SET name = COALESCE(?2, name), color = COALESCE(?3, color) WHERE id = ?1",
+        params![tag_id, name, color],
+    )?;
+
+    ensure!(conn.changes() > 0, "tag with id {} does not exist", tag_id);
+
+    Ok(())
+}
+
+pub fn delete_tag(conn: &Connection, tag_id: i64) -> Result<()> {
+    conn.execute("DELETE FROM tags WHERE id = ?1", params![tag_id])?;
+    ensure!(conn.changes() > 0, "tag with id {} does not exist", tag_id);
+    Ok(())
 }
 
 pub fn assign_tag(conn: &Connection, photo_id: i64, tag_id: i64) -> Result<()> {
@@ -378,9 +409,7 @@ fn map_photo_row(row: &Row<'_>) -> rusqlite::Result<PhotoRecord> {
 }
 
 fn get_f32(row: &Row<'_>, column: &str) -> rusqlite::Result<Option<f32>> {
-    Ok(row
-        .get::<_, Option<f64>>(column)?
-        .map(|value| value as f32))
+    Ok(row.get::<_, Option<f64>>(column)?.map(|value| value as f32))
 }
 
 fn as_f64(value: Option<f32>) -> Option<f64> {
@@ -422,9 +451,9 @@ fn parse_stabilizer_mode(value: &str) -> Option<StabilizerMode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::database::schema;
     use chrono::{TimeZone, Utc};
     use std::path::Path;
-    use crate::database::schema;
 
     fn setup_connection() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -487,5 +516,21 @@ mod tests {
         assert_eq!(linked[0].id, tag_id);
         remove_tag(&conn, photo_id, tag_id).unwrap();
         assert!(tags_for_photo(&conn, photo_id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn updates_and_deletes_tag_records() {
+        let conn = setup_connection();
+        let tag_id = upsert_tag(&conn, "Portrait", None).unwrap();
+
+        update_tag(&conn, tag_id, Some("Landscape"), Some("#00FF00")).unwrap();
+        let updated = get_tag_by_id(&conn, tag_id)
+            .unwrap()
+            .expect("tag should exist");
+        assert_eq!(updated.name, "Landscape");
+        assert_eq!(updated.color, "#00FF00");
+
+        delete_tag(&conn, tag_id).unwrap();
+        assert!(get_tag_by_id(&conn, tag_id).unwrap().is_none());
     }
 }

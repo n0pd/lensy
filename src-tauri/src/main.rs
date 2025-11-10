@@ -1,9 +1,12 @@
-#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(not(debug_assertions), target_os = "windows"),
+    windows_subsystem = "windows"
+)]
 
 use std::sync::OnceLock;
 
 use anyhow::Result;
-use lensy_backend::state::AppState;
+use lensy_backend::{commands, state::AppState};
 use tauri::Manager;
 use tracing::{error, info};
 use tracing_subscriber::{fmt, EnvFilter};
@@ -45,7 +48,24 @@ fn run() -> Result<()> {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![])
+        .invoke_handler(tauri::generate_handler![
+            commands::get_photos,
+            commands::get_photo_detail,
+            commands::get_tags,
+            commands::create_tag,
+            commands::update_tag,
+            commands::delete_tag,
+            commands::add_photo_tag,
+            commands::remove_photo_tag,
+            commands::get_settings,
+            commands::update_settings,
+            commands::reset_settings,
+            commands::start_monitoring,
+            commands::stop_monitoring,
+            commands::get_monitoring_status,
+            commands::get_camera_snapshot,
+            commands::get_latest_log_event
+        ])
         .run(tauri::generate_context!())?;
 
     Ok(())
