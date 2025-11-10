@@ -1,0 +1,7 @@
+[install]
+# Install dependencies faster
+cache = true
+registry = "https://registry.npmjs.org/"
+
+[install.scopes]
+# Configure scoped packages

@@ -49,6 +49,7 @@ fn run() -> Result<()> {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::greet,
             commands::get_photos,
             commands::get_photo_detail,
             commands::get_tags,

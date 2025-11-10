@@ -5,6 +5,7 @@ dist/
 .vite/
 coverage/
 *.log
+bun.lockb
 
 # Rust / Tauri build outputs
 target/
