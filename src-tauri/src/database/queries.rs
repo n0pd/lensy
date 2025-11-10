@@ -1,0 +1,491 @@
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
+use rusqlite::{named_params, params, Connection, OptionalExtension, Row};
+
+use crate::osc::params::{
+    AfMode,
+    CameraSettings,
+    CameraSnapshot,
+    ComputedParameters,
+    NormalizedParameters,
+    RangeParameters,
+    StabilizerMode,
+};
+
+const PHOTO_COLUMN_LIST: &str =
+    "id, filepath, filename, taken_at, \
+     zoom_normalized, aperture_normalized, exposure_normalized, distance_normalized, \
+     zoom_min, zoom_max, aperture_min, aperture_max, exposure_range, distance_min, distance_max, \
+     focal_length, f_number, exposure_compensation, focus_distance, \
+     af_mode, af_speed, tracking_speed, focus_lock, stabilizer, position_mode, \
+     filesize, width, height, created_at, updated_at";
+
+const UPSERT_PHOTO_SQL: &str = r#"
+INSERT INTO photos (
+    filepath,
+    filename,
+    taken_at,
+    zoom_normalized,
+    aperture_normalized,
+    exposure_normalized,
+    distance_normalized,
+    zoom_min,
+    zoom_max,
+    aperture_min,
+    aperture_max,
+    exposure_range,
+    distance_min,
+    distance_max,
+    focal_length,
+    f_number,
+    exposure_compensation,
+    focus_distance,
+    af_mode,
+    af_speed,
+    tracking_speed,
+    focus_lock,
+    stabilizer,
+    position_mode,
+    filesize,
+    width,
+    height
+) VALUES (
+    :filepath,
+    :filename,
+    :taken_at,
+    :zoom_normalized,
+    :aperture_normalized,
+    :exposure_normalized,
+    :distance_normalized,
+    :zoom_min,
+    :zoom_max,
+    :aperture_min,
+    :aperture_max,
+    :exposure_range,
+    :distance_min,
+    :distance_max,
+    :focal_length,
+    :f_number,
+    :exposure_compensation,
+    :focus_distance,
+    :af_mode,
+    :af_speed,
+    :tracking_speed,
+    :focus_lock,
+    :stabilizer,
+    :position_mode,
+    :filesize,
+    :width,
+    :height
+)
+ON CONFLICT(filepath) DO UPDATE SET
+    filename = excluded.filename,
+    taken_at = excluded.taken_at,
+    zoom_normalized = COALESCE(excluded.zoom_normalized, photos.zoom_normalized),
+    aperture_normalized = COALESCE(excluded.aperture_normalized, photos.aperture_normalized),
+    exposure_normalized = COALESCE(excluded.exposure_normalized, photos.exposure_normalized),
+    distance_normalized = COALESCE(excluded.distance_normalized, photos.distance_normalized),
+    zoom_min = COALESCE(excluded.zoom_min, photos.zoom_min),
+    zoom_max = COALESCE(excluded.zoom_max, photos.zoom_max),
+    aperture_min = COALESCE(excluded.aperture_min, photos.aperture_min),
+    aperture_max = COALESCE(excluded.aperture_max, photos.aperture_max),
+    exposure_range = COALESCE(excluded.exposure_range, photos.exposure_range),
+    distance_min = COALESCE(excluded.distance_min, photos.distance_min),
+    distance_max = COALESCE(excluded.distance_max, photos.distance_max),
+    focal_length = COALESCE(excluded.focal_length, photos.focal_length),
+    f_number = COALESCE(excluded.f_number, photos.f_number),
+    exposure_compensation = COALESCE(excluded.exposure_compensation, photos.exposure_compensation),
+    focus_distance = COALESCE(excluded.focus_distance, photos.focus_distance),
+    af_mode = COALESCE(excluded.af_mode, photos.af_mode),
+    af_speed = COALESCE(excluded.af_speed, photos.af_speed),
+    tracking_speed = COALESCE(excluded.tracking_speed, photos.tracking_speed),
+    focus_lock = COALESCE(excluded.focus_lock, photos.focus_lock),
+    stabilizer = COALESCE(excluded.stabilizer, photos.stabilizer),
+    position_mode = COALESCE(excluded.position_mode, photos.position_mode),
+    filesize = COALESCE(excluded.filesize, photos.filesize),
+    width = COALESCE(excluded.width, photos.width),
+    height = COALESCE(excluded.height, photos.height),
+    updated_at = CURRENT_TIMESTAMP;
+"#;
+
+#[derive(Clone, Debug)]
+pub struct PhotoInsert<'a> {
+    pub filepath: &'a Path,
+    pub filename: &'a str,
+    pub taken_at: DateTime<Utc>,
+    pub snapshot: &'a CameraSnapshot,
+    pub filesize: Option<u64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PhotoRecord {
+    pub id: i64,
+    pub filepath: PathBuf,
+    pub filename: String,
+    pub taken_at: DateTime<Utc>,
+    pub normalized: NormalizedParameters,
+    pub ranges: RangeParameters,
+    pub computed: ComputedParameters,
+    pub settings: CameraSettings,
+    pub metadata: FileMetadata,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FileMetadata {
+    pub filesize: Option<i64>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TagRecord {
+    pub id: i64,
+    pub name: String,
+    pub color: String,
+    pub created_at: DateTime<Utc>,
+}
+
+pub fn upsert_photo(conn: &Connection, photo: &PhotoInsert<'_>) -> Result<i64> {
+    let filepath = photo.filepath.to_string_lossy().into_owned();
+
+    let filesize = match photo.filesize {
+        Some(value) => Some(
+            i64::try_from(value)
+                .with_context(|| format!("filesize {value} exceeds SQLite INTEGER range"))?,
+        ),
+        None => None,
+    };
+    let width = photo.width.map(|value| i64::from(value));
+    let height = photo.height.map(|value| i64::from(value));
+    let focus_lock = photo
+        .snapshot
+        .settings
+        .focus_lock
+        .map(|value| if value { 1_i64 } else { 0_i64 });
+    let af_mode = photo
+        .snapshot
+        .settings
+        .af_mode
+        .as_ref()
+        .map(af_mode_to_str);
+    let stabilizer = photo
+        .snapshot
+        .settings
+        .stabilizer
+        .as_ref()
+        .map(stabilizer_mode_to_str);
+
+    conn.execute(
+        UPSERT_PHOTO_SQL,
+        named_params! {
+            ":filepath": filepath.as_str(),
+            ":filename": photo.filename,
+            ":taken_at": photo.taken_at,
+            ":zoom_normalized": as_f64(photo.snapshot.normalized.zoom),
+            ":aperture_normalized": as_f64(photo.snapshot.normalized.aperture),
+            ":exposure_normalized": as_f64(photo.snapshot.normalized.exposure),
+            ":distance_normalized": as_f64(photo.snapshot.normalized.distance),
+            ":zoom_min": as_f64(photo.snapshot.ranges.zoom_min),
+            ":zoom_max": as_f64(photo.snapshot.ranges.zoom_max),
+            ":aperture_min": as_f64(photo.snapshot.ranges.aperture_min),
+            ":aperture_max": as_f64(photo.snapshot.ranges.aperture_max),
+            ":exposure_range": as_f64(photo.snapshot.ranges.exposure_range),
+            ":distance_min": as_f64(photo.snapshot.ranges.distance_min),
+            ":distance_max": as_f64(photo.snapshot.ranges.distance_max),
+            ":focal_length": as_f64(photo.snapshot.computed.focal_length_mm),
+            ":f_number": as_f64(photo.snapshot.computed.f_number),
+            ":exposure_compensation": as_f64(photo.snapshot.computed.exposure_compensation_ev),
+            ":focus_distance": as_f64(photo.snapshot.computed.focus_distance_m),
+            ":af_mode": af_mode,
+            ":af_speed": photo.snapshot.settings.af_speed.as_deref(),
+            ":tracking_speed": photo.snapshot.settings.tracking_speed.as_deref(),
+            ":focus_lock": focus_lock,
+            ":stabilizer": stabilizer,
+            ":position_mode": photo.snapshot.settings.position_mode.as_deref(),
+            ":filesize": filesize,
+            ":width": width,
+            ":height": height,
+        },
+    )?;
+
+    let id: i64 = conn.query_row(
+        "SELECT id FROM photos WHERE filepath = ?1",
+        params![filepath],
+        |row| row.get(0),
+    )?;
+    Ok(id)
+}
+
+pub fn get_photo_by_id(conn: &Connection, id: i64) -> Result<Option<PhotoRecord>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {} FROM photos WHERE id = ?1",
+        PHOTO_COLUMN_LIST
+    ))?;
+    let result = stmt.query_row([id], map_photo_row).optional()?;
+    Ok(result)
+}
+
+pub fn get_photo_by_path(conn: &Connection, path: &Path) -> Result<Option<PhotoRecord>> {
+    let path_str = path.to_string_lossy();
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {} FROM photos WHERE filepath = ?1",
+        PHOTO_COLUMN_LIST
+    ))?;
+    let result = stmt.query_row([path_str.as_ref()], map_photo_row).optional()?;
+    Ok(result)
+}
+
+pub fn list_recent_photos(conn: &Connection, limit: usize) -> Result<Vec<PhotoRecord>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {} FROM photos ORDER BY taken_at DESC LIMIT ?1",
+        PHOTO_COLUMN_LIST
+    ))?;
+    let mut rows = stmt.query([limit as i64])?;
+    let mut records = Vec::new();
+    while let Some(row) = rows.next()? {
+        records.push(map_photo_row(row)?);
+    }
+    Ok(records)
+}
+
+pub fn upsert_tag(conn: &Connection, name: &str, color: Option<&str>) -> Result<i64> {
+    conn.execute(
+        "INSERT INTO tags (name, color) VALUES (?1, COALESCE(?2, '#3B82F6')) ON CONFLICT(name) DO UPDATE SET color = COALESCE(excluded.color, tags.color)",
+        params![name, color],
+    )?;
+    let id: i64 = conn.query_row(
+        "SELECT id FROM tags WHERE name = ?1",
+        params![name],
+        |row| row.get(0),
+    )?;
+    Ok(id)
+}
+
+pub fn list_tags(conn: &Connection) -> Result<Vec<TagRecord>> {
+    let mut stmt = conn.prepare("SELECT id, name, color, created_at FROM tags ORDER BY name ASC")?;
+    let mut rows = stmt.query([])?;
+    let mut tags = Vec::new();
+    while let Some(row) = rows.next()? {
+        tags.push(TagRecord {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            color: row.get(2)?,
+            created_at: row.get(3)?,
+        });
+    }
+    Ok(tags)
+}
+
+pub fn assign_tag(conn: &Connection, photo_id: i64, tag_id: i64) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO photo_tags (photo_id, tag_id) VALUES (?1, ?2)",
+        params![photo_id, tag_id],
+    )?;
+    Ok(())
+}
+
+pub fn remove_tag(conn: &Connection, photo_id: i64, tag_id: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM photo_tags WHERE photo_id = ?1 AND tag_id = ?2",
+        params![photo_id, tag_id],
+    )?;
+    Ok(())
+}
+
+pub fn tags_for_photo(conn: &Connection, photo_id: i64) -> Result<Vec<TagRecord>> {
+    let mut stmt = conn.prepare(
+        "SELECT t.id, t.name, t.color, t.created_at FROM tags t INNER JOIN photo_tags pt ON t.id = pt.tag_id WHERE pt.photo_id = ?1 ORDER BY t.name",
+    )?;
+    let mut rows = stmt.query([photo_id])?;
+    let mut tags = Vec::new();
+    while let Some(row) = rows.next()? {
+        tags.push(TagRecord {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            color: row.get(2)?,
+            created_at: row.get(3)?,
+        });
+    }
+    Ok(tags)
+}
+
+fn map_photo_row(row: &Row<'_>) -> rusqlite::Result<PhotoRecord> {
+    let filepath: String = row.get("filepath")?;
+    let normalized = NormalizedParameters {
+        zoom: get_f32(row, "zoom_normalized")?,
+        aperture: get_f32(row, "aperture_normalized")?,
+        exposure: get_f32(row, "exposure_normalized")?,
+        distance: get_f32(row, "distance_normalized")?,
+    };
+    let ranges = RangeParameters {
+        zoom_min: get_f32(row, "zoom_min")?,
+        zoom_max: get_f32(row, "zoom_max")?,
+        aperture_min: get_f32(row, "aperture_min")?,
+        aperture_max: get_f32(row, "aperture_max")?,
+        exposure_range: get_f32(row, "exposure_range")?,
+        distance_min: get_f32(row, "distance_min")?,
+        distance_max: get_f32(row, "distance_max")?,
+    };
+    let computed = ComputedParameters {
+        focal_length_mm: get_f32(row, "focal_length")?,
+        f_number: get_f32(row, "f_number")?,
+        exposure_compensation_ev: get_f32(row, "exposure_compensation")?,
+        focus_distance_m: get_f32(row, "focus_distance")?,
+    };
+
+    let settings = CameraSettings {
+        af_mode: row
+            .get::<_, Option<String>>("af_mode")?
+            .as_deref()
+            .and_then(parse_af_mode),
+        stabilizer: row
+            .get::<_, Option<String>>("stabilizer")?
+            .as_deref()
+            .and_then(parse_stabilizer_mode),
+        focus_lock: row
+            .get::<_, Option<i64>>("focus_lock")?
+            .map(|value| value != 0),
+        af_speed: row.get("af_speed")?,
+        tracking_speed: row.get("tracking_speed")?,
+        position_mode: row.get("position_mode")?,
+    };
+
+    let metadata = FileMetadata {
+        filesize: row.get("filesize")?,
+        width: row.get("width")?,
+        height: row.get("height")?,
+    };
+
+    Ok(PhotoRecord {
+        id: row.get("id")?,
+        filepath: PathBuf::from(filepath),
+        filename: row.get("filename")?,
+        taken_at: row.get("taken_at")?,
+        normalized,
+        ranges,
+        computed,
+        settings,
+        metadata,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+    })
+}
+
+fn get_f32(row: &Row<'_>, column: &str) -> rusqlite::Result<Option<f32>> {
+    Ok(row
+        .get::<_, Option<f64>>(column)?
+        .map(|value| value as f32))
+}
+
+fn as_f64(value: Option<f32>) -> Option<f64> {
+    value.map(|v| v as f64)
+}
+
+fn af_mode_to_str(mode: &AfMode) -> &str {
+    match mode {
+        AfMode::Auto => "Auto",
+        AfMode::Manual => "Manual",
+    }
+}
+
+fn stabilizer_mode_to_str(mode: &StabilizerMode) -> &str {
+    match mode {
+        StabilizerMode::Off => "Off",
+        StabilizerMode::On => "On",
+        StabilizerMode::Auto => "Auto",
+    }
+}
+
+fn parse_af_mode(value: &str) -> Option<AfMode> {
+    match value.to_ascii_lowercase().as_str() {
+        "auto" => Some(AfMode::Auto),
+        "manual" => Some(AfMode::Manual),
+        _ => None,
+    }
+}
+
+fn parse_stabilizer_mode(value: &str) -> Option<StabilizerMode> {
+    match value.to_ascii_lowercase().as_str() {
+        "off" => Some(StabilizerMode::Off),
+        "on" => Some(StabilizerMode::On),
+        "auto" => Some(StabilizerMode::Auto),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+    use std::path::Path;
+    use crate::database::schema;
+
+    fn setup_connection() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        schema::enable_pragmas(&conn).unwrap();
+        schema::apply_migrations(&conn).unwrap();
+        conn
+    }
+
+    fn sample_snapshot() -> CameraSnapshot {
+        let mut snapshot = CameraSnapshot::default();
+        snapshot.normalized.zoom = Some(0.5);
+        snapshot.ranges.zoom_min = Some(10.0);
+        snapshot.ranges.zoom_max = Some(100.0);
+        snapshot.computed.focal_length_mm = Some(55.0);
+        snapshot
+    }
+
+    #[test]
+    fn inserts_and_fetches_photo() {
+        let conn = setup_connection();
+        let snapshot = sample_snapshot();
+        let photo = PhotoInsert {
+            filepath: Path::new("C:/Photos/VRChat/test.png"),
+            filename: "test.png",
+            taken_at: Utc.with_ymd_and_hms(2025, 1, 2, 3, 4, 5).single().unwrap(),
+            snapshot: &snapshot,
+            filesize: Some(4096),
+            width: Some(1920),
+            height: Some(1080),
+        };
+
+        let id = upsert_photo(&conn, &photo).expect("insert");
+        let fetched = get_photo_by_id(&conn, id).expect("fetch").expect("record");
+        assert_eq!(fetched.filename, "test.png");
+        assert_eq!(fetched.normalized.zoom, Some(0.5));
+        assert_eq!(fetched.metadata.filesize, Some(4096));
+    }
+
+    #[test]
+    fn upserts_and_lists_tags() {
+        let conn = setup_connection();
+        let snapshot = sample_snapshot();
+        let photo = PhotoInsert {
+            filepath: Path::new("C:/Photos/VRChat/sample.png"),
+            filename: "sample.png",
+            taken_at: Utc.with_ymd_and_hms(2025, 1, 2, 3, 4, 5).single().unwrap(),
+            snapshot: &snapshot,
+            filesize: None,
+            width: None,
+            height: None,
+        };
+        let photo_id = upsert_photo(&conn, &photo).unwrap();
+        let tag_id = upsert_tag(&conn, "Portrait", Some("#FF0000")).unwrap();
+        let tags = list_tags(&conn).unwrap();
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].id, tag_id);
+        assign_tag(&conn, photo_id, tag_id).unwrap();
+        let linked = tags_for_photo(&conn, photo_id).unwrap();
+        assert_eq!(linked.len(), 1);
+        assert_eq!(linked[0].id, tag_id);
+        remove_tag(&conn, photo_id, tag_id).unwrap();
+        assert!(tags_for_photo(&conn, photo_id).unwrap().is_empty());
+    }
+}
