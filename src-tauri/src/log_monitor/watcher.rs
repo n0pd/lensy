@@ -104,8 +104,7 @@ impl LogMonitor {
     }
 
     pub async fn start(&self) -> Result<(), LogMonitorError> {
-        let mut guard = self.task_handle.lock();
-        if guard.is_some() {
+        if self.task_handle.lock().is_some() {
             return Err(LogMonitorError::AlreadyRunning);
         }
 
@@ -125,7 +124,7 @@ impl LogMonitor {
             }
         });
 
-        *guard = Some(handle);
+        *self.task_handle.lock() = Some(handle);
         Ok(())
     }
 
@@ -134,7 +133,8 @@ impl LogMonitor {
             let _ = tx.send(());
         }
 
-        if let Some(handle) = self.task_handle.lock().take() {
+        let handle = { self.task_handle.lock().take() };
+        if let Some(handle) = handle {
             handle.await?;
         }
 

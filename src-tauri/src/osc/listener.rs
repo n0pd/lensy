@@ -69,9 +69,10 @@ impl OscListener {
     }
 
     pub async fn start(&self) -> Result<(), OscListenerError> {
-        let mut task_guard = self.task_handle.lock();
-        if task_guard.is_some() {
-            return Err(OscListenerError::AlreadyRunning);
+        {
+            if self.task_handle.lock().is_some() {
+                return Err(OscListenerError::AlreadyRunning);
+            }
         }
 
         let addr = SocketAddr::new(self.config.address, self.config.port);
@@ -105,7 +106,7 @@ impl OscListener {
             *guard = None;
         });
 
-        *task_guard = Some(handle);
+        *self.task_handle.lock() = Some(handle);
         Ok(())
     }
 
@@ -114,7 +115,8 @@ impl OscListener {
             let _ = sender.send(());
         }
 
-        if let Some(handle) = self.task_handle.lock().take() {
+        let handle = { self.task_handle.lock().take() };
+        if let Some(handle) = handle {
             handle.await?;
         }
 
