@@ -336,3 +336,8 @@ impl From<MonitoringStatus> for MonitoringStatusDto {
 fn format_timestamp(timestamp: DateTime<Utc>) -> String {
     timestamp.to_rfc3339()
 }
+
+#[tauri::command]
+pub fn greet(name: &str) -> String {
+    format!("Hello, {}! Welcome to Lensy - VRChat Photo Manager 🎉", name)
+}

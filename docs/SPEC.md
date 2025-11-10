@@ -10,7 +10,7 @@ VRChatのVirtualLens2で撮影した写真に、OSC経由で取得したカメ�
 ### 設計思想
 - **完全ローカル動作**: プライバシー保護を最優先
 - **高パフォーマンス**: Rust + Bunによる高速処理
-- **モダンUI**: Vue 3によるGoogle Photosライクな直感的インターフェース
+- **モダンUI**: React + shadcn/uiによるGoogle Photosライクな直感的インターフェース
 - **軽量**: 10-20MBの実行ファイル、30-50MBのメモリ使用量
 
 ---
@@ -34,11 +34,11 @@ VRChatのVirtualLens2で撮影した写真に、OSC経由で取得したカメ�
 | 技術 | 用途 |
 |------|------|
 | **Bun 1.0+** | 高速JavaScriptランタイム・パッケージマネージャー |
-| **Vue 3** | UIフレームワーク（Composition API） |
+| **React 18** | UIライブラリ（Hooks） |
 | **Vite** | ビルドツール |
 | **TypeScript** | 型安全な開発 |
 | **Tailwind CSS** | ユーティリティファーストCSS |
-| **Pinia** | 状態管理 |
+| **shadcn/ui** | UIコンポーネントライブラリ |
 | **@tauri-apps/api** | RustバックエンドとのIPC |
 
 ---
@@ -51,7 +51,7 @@ VRChatのVirtualLens2で撮影した写真に、OSC経由で取得したカメ�
 ┌─────────────────────────────────────────┐
 │         Tauri Window (Webview)          │
 │  ┌───────────────────────────────────┐  │
-│  │   Vue 3 + TypeScript Frontend     │  │
+│  │  React + TypeScript Frontend      │  │
 │  │  - Photo Grid View                │  │
 │  │  - Tag Management                 │  │
 │  │  - Settings UI                    │  │
@@ -112,29 +112,26 @@ lensy/
 │   ├── Cargo.toml
 │   ├── tauri.conf.json
 │   └── icons/
-├── src/                         # Vue 3フロントエンド
-│   ├── main.ts
-│   ├── App.vue
+├── src/                         # Reactフロントエンド
+│   ├── main.tsx                 # エントリーポイント
+│   ├── App.tsx                  # ルートコンポーネント
+│   ├── index.css                # グローバルスタイル
 │   ├── components/
-│   │   ├── PhotoGrid.vue        # 写真グリッド表示
-│   │   ├── PhotoDetail.vue      # 詳細モーダル
-│   │   ├── TagManager.vue       # タグ管理
-│   │   ├── FilterBar.vue        # フィルター
-│   │   └── SettingsPanel.vue    # 設定画面
-│   ├── composables/
+│   │   ├── ui/                  # shadcn/uiコンポーネント
+│   │   ├── PhotoGrid.tsx        # 写真グリッド表示
+│   │   ├── PhotoDetail.tsx      # 詳細モーダル
+│   │   ├── TagManager.tsx       # タグ管理
+│   │   ├── FilterBar.tsx        # フィルター
+│   │   └── SettingsPanel.tsx    # 設定画面
+│   ├── hooks/
 │   │   ├── usePhotos.ts         # 写真データ取得
 │   │   ├── useTags.ts           # タグ操作
 │   │   ├── useSettings.ts       # 設定管理
 │   │   └── useTauri.ts          # Tauri IPC wrapper
-│   ├── stores/
-│   │   ├── photos.ts            # Pinia store
-│   │   ├── tags.ts
-│   │   └── settings.ts
-│   ├── types/
-│   │   └── index.ts             # TypeScript型定義
-│   ├── assets/
-│   └── router/
-│       └── index.ts
+│   ├── lib/
+│   │   └── utils.ts             # ユーティリティ関数
+│   └── types/
+│       └── index.ts             # TypeScript型定義
 ├── public/
 ├── docs/
 │   ├── SPEC.md                  # 本ドキュメント
@@ -148,7 +145,10 @@ lensy/
 ├── bunfig.toml
 ├── vite.config.ts
 ├── tsconfig.json
+├── tsconfig.node.json
 ├── tailwind.config.js
+├── postcss.config.js
+├── components.json              # shadcn/ui設定
 ├── README.md
 └── .gitignore
 ```
@@ -401,32 +401,32 @@ VirtualLens2から送信されるOSCパラメータ:
 
 ### 9.1 主要コンポーネント
 
-#### PhotoGrid.vue
+#### PhotoGrid.tsx
 - Masonry Grid Layout（Pinterest風）
 - 仮想スクロール対応
 - レスポンシブデザイン
 - サムネイルプリロード
 
-#### PhotoDetail.vue
+#### PhotoDetail.tsx
 - モーダルダイアログ
 - 画像プレビュー（ズーム・パン対応）
 - EXIFデータ表示
 - カメラパラメータ可視化（グラフ）
 - タグ編集機能
 
-#### TagManager.vue
+#### TagManager.tsx
 - タグ一覧表示
 - カラーピッカー
 - ドラッグ&ドロップで並び替え
 - タグ使用回数表示
 
-#### FilterBar.vue
+#### FilterBar.tsx
 - 日付範囲ピッカー
 - タグフィルター（複数選択）
 - カメラパラメータスライダー
 - ファイル名検索ボックス
 
-#### SettingsPanel.vue
+#### SettingsPanel.tsx
 - パス設定
 - OSC設定
 - UI設定

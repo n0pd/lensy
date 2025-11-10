@@ -1,30 +1,61 @@
 {
+  "build": {
+    "beforeDevCommand": "bun run dev",
+    "beforeBuildCommand": "bun run build",
+    "devPath": "http://localhost:1420",
+    "distDir": "../dist"
+  },
   "package": {
     "productName": "Lensy",
     "version": "0.1.0"
   },
-  "build": {
-    "beforeBuildCommand": "",
-    "beforeDevCommand": "",
-    "devPath": "http://localhost:1420",
-    "distDir": "../dist"
-  },
   "tauri": {
+    "allowlist": {
+      "all": false,
+      "shell": {
+        "all": false,
+        "open": true
+      },
+      "fs": {
+        "all": false,
+        "readFile": true,
+        "writeFile": true,
+        "readDir": true,
+        "createDir": true,
+        "removeFile": true,
+        "scope": [
+          "$LOCALDATA/**",
+          "$PICTURE/**"
+        ]
+      },
+      "dialog": {
+        "all": true
+      },
+      "notification": {
+        "all": true
+      }
+    },
     "bundle": {
+      "active": true,
+      "targets": "all",
       "identifier": "com.mochikobo.lensy",
-      "active": false,
-      "icon": []
+      "icon": [
+        "icons/icon.ico"
+      ]
+    },
+    "security": {
+      "csp": null
     },
     "windows": [
       {
-        "title": "Lensy",
+        "fullscreen": false,
+        "resizable": true,
+        "title": "Lensy - VRChat Photo Manager",
         "width": 1280,
-        "height": 720,
-        "resizable": true
+        "height": 800,
+        "minWidth": 800,
+        "minHeight": 600
       }
-    ],
-    "allowlist": {
-      "all": false
-    }
+    ]
   }
 }
