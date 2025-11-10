@@ -1,0 +1,24 @@
+# Node / Bun artifacts
+node_modules/
+.tmp/
+dist/
+.vite/
+coverage/
+*.log
+
+# Rust / Tauri build outputs
+target/
+src-tauri/target/
+
+# IDE / Editor
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment / local config
+.env
+.env.local
+.env.*.local
