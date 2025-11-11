@@ -186,9 +186,15 @@ MIT License - 詳細は [LICENSE](LICENSE) ファイルを参照してくださ�
 
 ## 🙏 謝辞
 
-- [VirtualLens2](https://github.com/ShadowMatterStudios/VirtualLens2) - VRChatカメラ向けアバターギミック
+- [VirtualLens2](https://vlens2.logilabo.dev/) - VRChatカメラ向けアバターギミック
 - [Tauri](https://tauri.app/) - デスクトップアプリケーションフレームワーク
 - [shadcn/ui](https://ui.shadcn.com/) - UIコンポーネントライブラリ
+
+## 類似しているプロジェクト
+
+- [Kipcha](https://kipcha.com/) - VRChat内で撮影した写真を自動で転送し、フレンドと自動共有することができるアプリケーション
+  - 本ソフトウェアの実装と衝突する可能性があります。現在検証中です。
+
 
 ---
 
