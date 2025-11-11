@@ -6,9 +6,39 @@ use image::DynamicImage;
 use tokio::fs;
 use tracing::{debug, info, warn};
 
-/// Default thumbnail dimensions
-const THUMBNAIL_WIDTH: u32 = 400;
-const THUMBNAIL_HEIGHT: u32 = 400;
+/// Thumbnail quality presets
+#[derive(Clone, Debug)]
+pub enum ThumbnailQuality {
+    Preview,  // 64x64, low quality for instant display
+    Standard, // 200x200, normal quality
+}
+
+impl ThumbnailQuality {
+    pub fn dimensions(&self) -> (u32, u32) {
+        match self {
+            ThumbnailQuality::Preview => (64, 64),
+            ThumbnailQuality::Standard => (200, 200),
+        }
+    }
+    
+    pub fn quality(&self) -> u8 {
+        match self {
+            ThumbnailQuality::Preview => 60,
+            ThumbnailQuality::Standard => 85,
+        }
+    }
+    
+    pub fn filename_suffix(&self) -> &str {
+        match self {
+            ThumbnailQuality::Preview => "_preview",
+            ThumbnailQuality::Standard => "",
+        }
+    }
+}
+
+/// Default thumbnail dimensions (standard quality)
+const THUMBNAIL_WIDTH: u32 = 200;
+const THUMBNAIL_HEIGHT: u32 = 200;
 
 /// Thumbnail generation configuration
 #[derive(Clone, Debug)]
@@ -34,41 +64,45 @@ impl Default for ThumbnailConfig {
     }
 }
 
-/// Generate a thumbnail for an image file
-pub async fn generate_thumbnail(
+/// Generate a thumbnail for an image file with specified quality
+pub async fn generate_thumbnail_with_quality(
     source_path: &Path,
-    config: &ThumbnailConfig,
+    quality: ThumbnailQuality,
+    cache_dir: &Path,
 ) -> Result<PathBuf> {
     // Ensure cache directory exists
-    fs::create_dir_all(&config.cache_dir)
+    fs::create_dir_all(cache_dir)
         .await
         .context("Failed to create thumbnail cache directory")?;
 
-    // Generate thumbnail filename based on source file hash
-    let thumbnail_filename = generate_thumbnail_filename(source_path)?;
-    let thumbnail_path = config.cache_dir.join(&thumbnail_filename);
+    // Generate thumbnail filename based on source file hash and quality
+    let thumbnail_filename = generate_thumbnail_filename_with_quality(source_path, &quality)?;
+    let thumbnail_path = cache_dir.join(&thumbnail_filename);
 
     // Check if thumbnail already exists
     if thumbnail_path.exists() {
         debug!(
             source = %source_path.display(),
             thumbnail = %thumbnail_path.display(),
+            quality = ?quality,
             "Thumbnail already exists"
         );
         return Ok(thumbnail_path);
     }
 
+    let (width, height) = quality.dimensions();
+    let jpeg_quality = quality.quality();
+
     // Load and resize image
     let img = tokio::task::spawn_blocking({
         let source_path = source_path.to_owned();
-        let config = config.clone();
         move || -> Result<DynamicImage> {
             let img = image::open(&source_path)
                 .with_context(|| format!("Failed to open image: {}", source_path.display()))?;
 
             let thumbnail = img.resize(
-                config.width,
-                config.height,
+                width,
+                height,
                 FilterType::Lanczos3,
             );
 
@@ -78,12 +112,24 @@ pub async fn generate_thumbnail(
     .await
     .context("Thumbnail generation task failed")??;
 
-    // Save thumbnail
-    let thumbnail_path_clone = thumbnail_path.clone();
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        img.save(&thumbnail_path_clone)
-            .with_context(|| format!("Failed to save thumbnail: {}", thumbnail_path_clone.display()))?;
-        Ok(())
+    // Save thumbnail with specific quality
+    tokio::task::spawn_blocking({
+        let thumbnail_path = thumbnail_path.clone();
+        move || -> Result<()> {
+            let mut output = std::fs::File::create(&thumbnail_path)
+                .context("Failed to create thumbnail file")?;
+            
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, jpeg_quality);
+            encoder.encode(
+                img.as_bytes(),
+                img.width(),
+                img.height(),
+                img.color(),
+            )
+            .context("Failed to encode thumbnail")?;
+
+            Ok(())
+        }
     })
     .await
     .context("Thumbnail save task failed")??;
@@ -91,14 +137,29 @@ pub async fn generate_thumbnail(
     info!(
         source = %source_path.display(),
         thumbnail = %thumbnail_path.display(),
+        quality = ?quality,
+        size = format!("{}x{}", width, height),
         "Generated thumbnail"
     );
 
     Ok(thumbnail_path)
 }
 
-/// Generate thumbnail filename from source path
-fn generate_thumbnail_filename(source_path: &Path) -> Result<String> {
+/// Generate a thumbnail for an image file (standard quality)
+pub async fn generate_thumbnail(
+    source_path: &Path,
+    config: &ThumbnailConfig,
+) -> Result<PathBuf> {
+    generate_thumbnail_with_quality(
+        source_path,
+        ThumbnailQuality::Standard,
+        &config.cache_dir,
+    )
+    .await
+}
+
+/// Generate thumbnail filename from source path with quality suffix
+fn generate_thumbnail_filename_with_quality(source_path: &Path, quality: &ThumbnailQuality) -> Result<String> {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
@@ -110,12 +171,13 @@ fn generate_thumbnail_filename(source_path: &Path) -> Result<String> {
     path_str.hash(&mut hasher);
     let hash = hasher.finish();
 
-    let extension = source_path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or("jpg");
+    let suffix = quality.filename_suffix();
+    Ok(format!("{:x}{}.jpg", hash, suffix))
+}
 
-    Ok(format!("{:x}.{}", hash, extension))
+/// Generate thumbnail filename from source path (backward compatibility)
+fn generate_thumbnail_filename(source_path: &Path) -> Result<String> {
+    generate_thumbnail_filename_with_quality(source_path, &ThumbnailQuality::Standard)
 }
 
 /// Check if a thumbnail exists for a given source file
@@ -203,7 +265,18 @@ mod tests {
     fn test_generate_thumbnail_filename() {
         let path = Path::new("C:\\Users\\Test\\Pictures\\photo.png");
         let filename = generate_thumbnail_filename(path).unwrap();
-        assert!(filename.ends_with(".png"));
-        assert_eq!(filename.len(), 16 + 4); // 16 hex chars + ".png"
+        assert!(filename.ends_with(".jpg"));
+        assert_eq!(filename.len(), 16 + 4); // 16 hex chars + ".jpg"
+    }
+    
+    #[test]
+    fn test_generate_thumbnail_filename_with_quality() {
+        let path = Path::new("C:\\Users\\Test\\Pictures\\photo.png");
+        let preview_filename = generate_thumbnail_filename_with_quality(path, &ThumbnailQuality::Preview).unwrap();
+        let standard_filename = generate_thumbnail_filename_with_quality(path, &ThumbnailQuality::Standard).unwrap();
+        
+        assert!(preview_filename.ends_with("_preview.jpg"));
+        assert!(standard_filename.ends_with(".jpg"));
+        assert!(!standard_filename.contains("_preview"));
     }
 }

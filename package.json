@@ -23,6 +23,7 @@
     "@radix-ui/react-slot": "^1.2.4",
     "@radix-ui/react-switch": "^1.2.6",
     "@radix-ui/react-toast": "^1.2.15",
+    "@tanstack/react-virtual": "^3.13.12",
     "@tauri-apps/api": "^1.6.0",
     "@types/node": "^24.10.0",
     "class-variance-authority": "^0.7.0",
