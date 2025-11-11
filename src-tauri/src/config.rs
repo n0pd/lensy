@@ -145,6 +145,7 @@ impl Default for UiConfig {
 pub struct MonitoringConfig {
     pub auto_start: bool,
     pub scan_on_startup: bool,
+    pub initial_scan_completed: bool,
     pub watch_log_file: bool,
 }
 
@@ -153,6 +154,7 @@ impl Default for MonitoringConfig {
         Self {
             auto_start: true,
             scan_on_startup: true,
+            initial_scan_completed: false,
             watch_log_file: true,
         }
     }

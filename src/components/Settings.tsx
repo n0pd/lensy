@@ -1,13 +1,16 @@
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/tauri";
 import { open } from "@tauri-apps/api/dialog";
+import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
-import { FolderOpen } from "lucide-react";
+import { FolderOpen, ScanSearch, Trash2, Wrench } from "lucide-react";
 import { AppConfig } from "../types/config";
+import { ScanResult, ScanProgress, CleanupResult, RepairResult } from "../types/photo";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Switch } from "./ui/switch";
 import { Button } from "./ui/button";
+import { Progress } from "./ui/progress";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -26,8 +29,28 @@ export function Settings() {
   const [error, setError] = useState<string | null>(null);
   const [showResetDialog, setShowResetDialog] = useState(false);
 
+  // Scan progress state
+  const [isScanning, setIsScanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
+  const [isCleaning, setIsCleaning] = useState(false);
+  const [isRepairing, setIsRepairing] = useState(false);
+
   useEffect(() => {
     loadSettings();
+
+    // Listen for scan progress events
+    const unlistenPromise = listen<ScanProgress>('scan-progress', (event) => {
+      setScanProgress(event.payload);
+
+      if (event.payload.phase === 'complete') {
+        setIsScanning(false);
+        toast.success(event.payload.message);
+      }
+    });
+
+    return () => {
+      unlistenPromise.then(fn => fn());
+    };
   }, []);
 
   const loadSettings = async () => {
@@ -98,6 +121,72 @@ export function Settings() {
       console.error("Failed to select folder:", err);
       toast.error("フォルダの選択に失敗しました");
     }
+  };
+
+  const handleScanPhotos = async () => {
+    setIsScanning(true);
+    setScanProgress(null);
+
+    try {
+      const result = await invoke<ScanResult>('scan_undetected_photos');
+      console.log('Scan completed:', result);
+    } catch (err) {
+      console.error('Scan failed:', err);
+      toast.error(`スキャン失敗: ${err instanceof Error ? err.message : String(err)}`);
+      setIsScanning(false);
+    }
+  };
+
+  const handleCleanupMissing = async () => {
+    setIsCleaning(true);
+
+    try {
+      const result = await invoke<CleanupResult>('cleanup_missing_photos');
+      console.log('Cleanup completed:', result);
+      toast.success(`${result.removed_count}件の欠損写真レコードを削除しました`);
+    } catch (err) {
+      console.error('Cleanup failed:', err);
+      toast.error(`クリーンアップ失敗: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setIsCleaning(false);
+    }
+  };
+
+  const handleRepairThumbnails = async () => {
+    setIsRepairing(true);
+
+    try {
+      toast.info('サムネイルの検証と修復を開始します...');
+      const result = await invoke<RepairResult>('verify_and_repair_thumbnails');
+      console.log('Repair completed:', result);
+
+      const message = `
+プレビュー: ${result.repaired_preview}/${result.missing_preview + result.corrupted_preview}件修復
+サムネイル: ${result.repaired_thumbnail}/${result.missing_thumbnail + result.corrupted_thumbnail}件修復
+      `.trim();
+
+      toast.success(message);
+    } catch (err) {
+      console.error('Repair failed:', err);
+      toast.error(`修復失敗: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setIsRepairing(false);
+    }
+  };
+
+  const getPhaseLabel = (phase: string) => {
+    switch (phase) {
+      case 'scanning': return 'フォルダをスキャン中...';
+      case 'ingesting': return '写真を登録中...';
+      case 'thumbnails': return 'サムネイルを生成中...';
+      case 'complete': return '完了！';
+      default: return '';
+    }
+  };
+
+  const getScanProgressPercentage = () => {
+    if (!scanProgress || scanProgress.total === 0) return 0;
+    return Math.round((scanProgress.current / scanProgress.total) * 100);
   };
 
   if (loading) {
@@ -425,6 +514,69 @@ export function Settings() {
                 })
               }
             />
+          </div>
+        </section>
+
+        {/* 写真スキャン */}
+        <section className="space-y-4">
+          <h2 className="text-2xl font-semibold border-b pb-2">写真スキャン</h2>
+
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <p className="text-sm text-muted-foreground">
+                VRChat写真フォルダ内の未登録写真をスキャンしてデータベースに追加します。
+              </p>
+              <div className="flex gap-2">
+                <Button
+                  onClick={handleScanPhotos}
+                  disabled={isScanning || isCleaning || isRepairing}
+                  className="flex-1 sm:flex-none"
+                >
+                  <ScanSearch className="mr-2 h-4 w-4" />
+                  {isScanning ? 'スキャン中...' : '未検出の写真をスキャン'}
+                </Button>
+
+                <Button
+                  onClick={handleCleanupMissing}
+                  disabled={isScanning || isCleaning || isRepairing}
+                  variant="outline"
+                  className="flex-1 sm:flex-none"
+                >
+                  <Trash2 className="mr-2 h-4 w-4" />
+                  {isCleaning ? 'クリーンアップ中...' : '欠損ファイルをクリーンアップ'}
+                </Button>
+
+                <Button
+                  onClick={handleRepairThumbnails}
+                  disabled={isScanning || isCleaning || isRepairing}
+                  variant="outline"
+                  className="flex-1 sm:flex-none"
+                >
+                  <Wrench className="mr-2 h-4 w-4" />
+                  {isRepairing ? '修復中...' : 'サムネイルを検証・修復'}
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                クリーンアップは削除された写真のレコードを削除、修復は破損・欠損したサムネイルを再生成します。
+              </p>
+            </div>
+
+            {scanProgress && (
+              <div className="space-y-3 p-4 bg-muted rounded-lg">
+                <div className="flex justify-between text-sm">
+                  <span className="font-medium">{getPhaseLabel(scanProgress.phase)}</span>
+                  <span className="text-muted-foreground">
+                    {scanProgress.current} / {scanProgress.total}
+                  </span>
+                </div>
+
+                <Progress value={getScanProgressPercentage()} className="h-2" />
+
+                <p className="text-sm text-muted-foreground">
+                  {scanProgress.message}
+                </p>
+              </div>
+            )}
           </div>
         </section>
 

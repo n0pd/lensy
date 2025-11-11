@@ -14,7 +14,7 @@ const PHOTO_COLUMN_LIST: &str = "id, filepath, filename, taken_at, \
      zoom_min, zoom_max, aperture_min, aperture_max, exposure_range, distance_min, distance_max, \
      focal_length, f_number, exposure_compensation, focus_distance, \
      af_mode, af_speed, tracking_speed, focus_lock, stabilizer, position_mode, \
-     filesize, width, height, thumbnail_path, created_at, updated_at";
+     filesize, width, height, preview_path, thumbnail_path, created_at, updated_at";
 
 const UPSERT_PHOTO_SQL: &str = r#"
 INSERT INTO photos (
@@ -45,6 +45,7 @@ INSERT INTO photos (
     filesize,
     width,
     height,
+    preview_path,
     thumbnail_path
 ) VALUES (
     :filepath,
@@ -74,6 +75,7 @@ INSERT INTO photos (
     :filesize,
     :width,
     :height,
+    :preview_path,
     :thumbnail_path
 )
 ON CONFLICT(filepath) DO UPDATE SET
@@ -103,6 +105,7 @@ ON CONFLICT(filepath) DO UPDATE SET
     filesize = COALESCE(excluded.filesize, photos.filesize),
     width = COALESCE(excluded.width, photos.width),
     height = COALESCE(excluded.height, photos.height),
+    preview_path = COALESCE(excluded.preview_path, photos.preview_path),
     thumbnail_path = COALESCE(excluded.thumbnail_path, photos.thumbnail_path),
     updated_at = CURRENT_TIMESTAMP;
 "#;
@@ -116,6 +119,7 @@ pub struct PhotoInsert<'a> {
     pub filesize: Option<u64>,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    pub preview_path: Option<&'a str>,
     pub thumbnail_path: Option<&'a str>,
 }
 
@@ -130,6 +134,7 @@ pub struct PhotoRecord {
     pub computed: ComputedParameters,
     pub settings: CameraSettings,
     pub metadata: FileMetadata,
+    pub preview_path: Option<String>,
     pub thumbnail_path: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -205,6 +210,7 @@ pub fn upsert_photo(conn: &Connection, photo: &PhotoInsert<'_>) -> Result<i64> {
             ":filesize": filesize,
             ":width": width,
             ":height": height,
+            ":preview_path": photo.preview_path,
             ":thumbnail_path": photo.thumbnail_path,
         },
     )?;
@@ -239,16 +245,76 @@ pub fn get_photo_by_path(conn: &Connection, path: &Path) -> Result<Option<PhotoR
 }
 
 pub fn list_recent_photos(conn: &Connection, limit: usize) -> Result<Vec<PhotoRecord>> {
+    list_recent_photos_paginated(conn, limit, 0)
+}
+
+pub fn list_recent_photos_paginated(conn: &Connection, limit: usize, offset: usize) -> Result<Vec<PhotoRecord>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {} FROM photos ORDER BY taken_at DESC LIMIT ?1",
+        "SELECT {} FROM photos ORDER BY taken_at DESC LIMIT ?1 OFFSET ?2",
         PHOTO_COLUMN_LIST
     ))?;
-    let mut rows = stmt.query([limit as i64])?;
+    let mut rows = stmt.query([limit as i64, offset as i64])?;
     let mut records = Vec::new();
     while let Some(row) = rows.next()? {
         records.push(map_photo_row(row)?);
     }
     Ok(records)
+}
+
+pub fn count_photos(conn: &Connection) -> Result<i64> {
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM photos", [], |row| row.get(0))?;
+    Ok(count)
+}
+
+pub fn get_all_photos(conn: &Connection) -> Result<Vec<PhotoRecord>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {} FROM photos ORDER BY taken_at DESC",
+        PHOTO_COLUMN_LIST
+    ))?;
+    let mut rows = stmt.query([])?;
+    let mut records = Vec::new();
+    while let Some(row) = rows.next()? {
+        records.push(map_photo_row(row)?);
+    }
+    Ok(records)
+}
+
+#[derive(Clone, Debug)]
+pub struct PhotoStats {
+    pub total_count: i64,
+    pub total_size: i64,
+    pub recent_count: i64,
+    pub thumbnail_count: i64,
+}
+
+pub fn get_photo_stats(conn: &Connection) -> Result<PhotoStats> {
+    let total_count: i64 = conn.query_row("SELECT COUNT(*) FROM photos", [], |row| row.get(0))?;
+    
+    let total_size: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(filesize), 0) FROM photos WHERE filesize IS NOT NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    
+    // 7日以内の写真数
+    let recent_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM photos WHERE taken_at >= datetime('now', '-7 days')",
+        [],
+        |row| row.get(0),
+    )?;
+    
+    let thumbnail_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM photos WHERE thumbnail_path IS NOT NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    
+    Ok(PhotoStats {
+        total_count,
+        total_size,
+        recent_count,
+        thumbnail_count,
+    })
 }
 
 pub fn upsert_tag(conn: &Connection, name: &str, color: Option<&str>) -> Result<i64> {
@@ -321,6 +387,21 @@ pub fn update_photo_thumbnail(
     conn.execute(
         "UPDATE photos SET thumbnail_path = ?2 WHERE id = ?1",
         params![photo_id, thumbnail_path],
+    )?;
+
+    ensure!(conn.changes() > 0, "photo with id {} does not exist", photo_id);
+
+    Ok(())
+}
+
+pub fn update_photo_preview(
+    conn: &Connection,
+    photo_id: i64,
+    preview_path: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE photos SET preview_path = ?2 WHERE id = ?1",
+        params![photo_id, preview_path],
     )?;
 
     ensure!(conn.changes() > 0, "photo with id {} does not exist", photo_id);
@@ -424,6 +505,7 @@ fn map_photo_row(row: &Row<'_>) -> rusqlite::Result<PhotoRecord> {
         computed,
         settings,
         metadata,
+        preview_path: row.get("preview_path")?,
         thumbnail_path: row.get("thumbnail_path")?,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
@@ -505,6 +587,7 @@ mod tests {
             filesize: Some(4096),
             width: Some(1920),
             height: Some(1080),
+            thumbnail_path: None,
         };
 
         let id = upsert_photo(&conn, &photo).expect("insert");
@@ -526,6 +609,7 @@ mod tests {
             filesize: None,
             width: None,
             height: None,
+            thumbnail_path: None,
         };
         let photo_id = upsert_photo(&conn, &photo).unwrap();
         let tag_id = upsert_tag(&conn, "Portrait", Some("#FF0000")).unwrap();
@@ -556,3 +640,26 @@ mod tests {
         assert!(get_tag_by_id(&conn, tag_id).unwrap().is_none());
     }
 }
+
+/// Returns a set of all filepaths currently stored in the photos table
+pub fn get_all_photo_filepaths(conn: &Connection) -> Result<std::collections::HashSet<PathBuf>> {
+    let mut stmt = conn.prepare("SELECT filepath FROM photos")?;
+    let rows = stmt.query_map([], |row| {
+        let filepath: String = row.get(0)?;
+        Ok(PathBuf::from(filepath))
+    })?;
+    
+    let mut paths = std::collections::HashSet::new();
+    for row in rows {
+        paths.insert(row?);
+    }
+    Ok(paths)
+}
+
+/// Deletes a photo record by filepath
+pub fn delete_photo_by_filepath(conn: &Connection, filepath: &Path) -> Result<()> {
+    let filepath_str = filepath.to_string_lossy();
+    conn.execute("DELETE FROM photos WHERE filepath = ?1", [filepath_str.as_ref()])?;
+    Ok(())
+}
+

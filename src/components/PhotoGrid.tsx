@@ -1,7 +1,9 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/tauri";
 import { convertFileSrc } from "@tauri-apps/api/tauri";
+import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowUpDown,
   Calendar,
@@ -11,7 +13,7 @@ import {
   Grid3x3,
   Settings as SettingsIcon,
 } from "lucide-react";
-import { PhotoSummary } from "../types/photo";
+import { PhotoSummary, PhotoStats, PhotosResponse } from "../types/photo";
 import { PhotoDetailModal } from "./PhotoDetailModal";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -42,26 +44,202 @@ export function PhotoGrid() {
   const [dateFrom, setDateFrom] = useState<string>("");
   const [dateTo, setDateTo] = useState<string>("");
   const [gridDensity, setGridDensity] = useState<GridDensity>("normal");
+  const [totalCount, setTotalCount] = useState(0);
+  const [stats, setStats] = useState<PhotoStats | null>(null);
+  const [hasMore, setHasMore] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [nextOffset, setNextOffset] = useState(0); // 次に読み込むオフセット
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    loadPhotos();
+  const INITIAL_BATCH_SIZE = 100; // 初回読み込み件数
+  const BATCH_SIZE = 50; // 追加読み込み件数
+
+  // Request preview generation for visible photos
+  const requestPreviewsForPhotos = useCallback(async (photoIds: number[]) => {
+    if (photoIds.length === 0) return;
+
+    try {
+      await invoke("generate_previews", { photoIds });
+    } catch (err) {
+      console.error("Failed to request preview generation:", err);
+    }
   }, []);
 
-  const loadPhotos = async () => {
+  // Request thumbnail generation for all photos (background)
+  const requestThumbnailsForPhotos = useCallback(async (photoIds: number[]) => {
+    if (photoIds.length === 0) return;
+
+    try {
+      await invoke("generate_thumbnails", { photoIds });
+    } catch (err) {
+      console.error("Failed to request thumbnail generation:", err);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadStats();
+
+    // Listen for preview generation events
+    const unlistenPreviewPromise = listen<{ photo_id: number; preview_path: string }>(
+      'preview-generated',
+      (event) => {
+        const { photo_id, preview_path } = event.payload;
+
+        // Update the photo in state
+        setPhotos(prevPhotos =>
+          prevPhotos.map(photo =>
+            photo.id === photo_id
+              ? { ...photo, preview_path }
+              : photo
+          )
+        );
+      }
+    );
+
+    // Listen for thumbnail generation events
+    const unlistenThumbnailPromise = listen<{ photo_id: number; thumbnail_path: string }>(
+      'thumbnail-generated',
+      (event) => {
+        const { photo_id, thumbnail_path } = event.payload;
+
+        // Update the photo in state
+        setPhotos(prevPhotos =>
+          prevPhotos.map(photo =>
+            photo.id === photo_id
+              ? { ...photo, thumbnail_path }
+              : photo
+          )
+        );
+
+        // Update stats to reflect new thumbnail count
+        loadStats();
+      }
+    );
+
+    return () => {
+      unlistenPreviewPromise.then(fn => fn());
+      unlistenThumbnailPromise.then(fn => fn());
+    };
+  }, []);
+
+  const loadStats = async () => {
+    try {
+      const photoStats = await invoke<PhotoStats>("get_photo_stats");
+      setStats(photoStats);
+      setTotalCount(photoStats.total_count);
+    } catch (err) {
+      console.error("Failed to get photo stats:", err);
+    }
+  };
+
+  const loadInitialPhotos = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
-      const result = await invoke<PhotoSummary[]>("get_photos", {
-        limit: 100,
+      const response = await invoke<PhotosResponse>("get_photos", {
+        limit: INITIAL_BATCH_SIZE,
+        offset: 0,
       });
-      console.log("Loaded photos:", result);
-      setPhotos(result);
+      console.log("Loaded initial photos:", response);
+      console.log("Photo IDs:", response.photos.map(p => ({ id: p.id, filename: p.filename })));
+
+      // 重複チェック
+      const ids = response.photos.map(p => p.id);
+      const uniqueIds = new Set(ids);
+      if (ids.length !== uniqueIds.size) {
+        console.error("⚠️ DUPLICATE IDs DETECTED!", {
+          total: ids.length,
+          unique: uniqueIds.size,
+          duplicates: ids.filter((id, index) => ids.indexOf(id) !== index)
+        });
+      }
+
+      setPhotos(response.photos);
+      setNextOffset(INITIAL_BATCH_SIZE); // 次のオフセットを設定
+      setHasMore(response.has_more);
+
+      // Request previews for photos without preview_path
+      const photosNeedingPreview = response.photos
+        .filter(p => !p.preview_path)
+        .map(p => p.id);
+      if (photosNeedingPreview.length > 0) {
+        requestPreviewsForPhotos(photosNeedingPreview);
+      }
+
+      // Request thumbnails for photos without thumbnail_path (background)
+      const photosNeedingThumbnail = response.photos
+        .filter(p => !p.thumbnail_path)
+        .map(p => p.id);
+      if (photosNeedingThumbnail.length > 0) {
+        // Delay thumbnail generation to prioritize previews
+        setTimeout(() => {
+          requestThumbnailsForPhotos(photosNeedingThumbnail);
+        }, 1000);
+      }
     } catch (err) {
       console.error("Failed to load photos:", err);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
+  }, [requestPreviewsForPhotos, requestThumbnailsForPhotos]);
+
+  useEffect(() => {
+    loadInitialPhotos();
+  }, [loadInitialPhotos]);
+
+  const loadMorePhotos = useCallback(async () => {
+    if (loadingMore || !hasMore) {
+      console.log('loadMorePhotos: skipped', { loadingMore, hasMore });
+      return;
+    }
+
+    console.log('loadMorePhotos: starting', { nextOffset, batchSize: BATCH_SIZE });
+
+    try {
+      setLoadingMore(true);
+      const response = await invoke<PhotosResponse>("get_photos", {
+        limit: BATCH_SIZE,
+        offset: nextOffset,
+      });
+      console.log("Loaded more photos:", response);
+      console.log("Additional Photo IDs:", response.photos.map(p => ({ id: p.id, filename: p.filename })));
+
+      setPhotos(prev => [...prev, ...response.photos]);
+      setNextOffset(prev => prev + BATCH_SIZE); // 次のオフセットを更新
+      setHasMore(response.has_more);
+
+      // Request previews for newly loaded photos
+      const photosNeedingPreview = response.photos
+        .filter(p => !p.preview_path)
+        .map(p => p.id);
+      if (photosNeedingPreview.length > 0) {
+        requestPreviewsForPhotos(photosNeedingPreview);
+      }
+
+      // Request thumbnails for newly loaded photos (background)
+      const photosNeedingThumbnail = response.photos
+        .filter(p => !p.thumbnail_path)
+        .map(p => p.id);
+      if (photosNeedingThumbnail.length > 0) {
+        setTimeout(() => {
+          requestThumbnailsForPhotos(photosNeedingThumbnail);
+        }, 1000);
+      }
+    } catch (err) {
+      console.error("Failed to load more photos:", err);
+      toast.error("追加の写真の読み込みに失敗しました");
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [nextOffset, loadingMore, hasMore, BATCH_SIZE, requestPreviewsForPhotos, requestThumbnailsForPhotos]);
+
+  const loadPhotos = async () => {
+    setPhotos([]);
+    setNextOffset(0); // オフセットをリセット
+    setHasMore(true);
+    await loadInitialPhotos();
+    await loadStats();
   };
 
   const regenerateThumbnails = async () => {
@@ -95,12 +273,15 @@ export function PhotoGrid() {
     }
   };
 
-  const getImageSrc = (photo: PhotoSummary): string => {
-    // サムネイルがあればサムネイルを使用、なければオリジナル
-    const path = photo.thumbnail_path || photo.filepath;
-    const src = convertFileSrc(path);
-    console.log("Image path:", path, "-> converted:", src);
-    return src;
+  const getImageSrc = (photo: PhotoSummary): string | null => {
+    // 標準サムネイル優先、なければプレビューサムネイルを使用
+    const path = photo.thumbnail_path || photo.preview_path;
+    if (path) {
+      const src = convertFileSrc(path);
+      console.log("Image path:", path, "-> converted:", src);
+      return src;
+    }
+    return null;
   };
 
   const handlePhotoClick = (photo: PhotoSummary, index: number) => {
@@ -155,23 +336,6 @@ export function PhotoGrid() {
 
     return filtered;
   }, [photos, dateFrom, dateTo, sortOrder]);
-
-  // 統計情報の計算
-  const stats = useMemo(() => {
-    const totalSize = photos.reduce((sum, photo) => sum + (photo.metadata.filesize || 0), 0);
-    const sevenDaysAgo = new Date();
-    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-    const recentPhotos = photos.filter(photo => new Date(photo.taken_at) >= sevenDaysAgo);
-
-    const thumbnailCount = photos.filter(photo => photo.thumbnail_path).length;
-
-    return {
-      totalPhotos: photos.length,
-      totalSize,
-      recentCount: recentPhotos.length,
-      thumbnailCount,
-    };
-  }, [photos]);
 
   // グリッド密度に応じたクラス
   const getGridColumns = () => {
@@ -286,7 +450,7 @@ export function PhotoGrid() {
                     </CardTitle>
                   </CardHeader>
                   <CardContent>
-                    <div className="text-2xl font-bold">{stats.totalPhotos}</div>
+                    <div className="text-2xl font-bold">{stats?.total_count ?? 0}</div>
                   </CardContent>
                 </Card>
 
@@ -297,7 +461,7 @@ export function PhotoGrid() {
                     </CardTitle>
                   </CardHeader>
                   <CardContent>
-                    <div className="text-2xl font-bold">{formatFileSize(stats.totalSize)}</div>
+                    <div className="text-2xl font-bold">{formatFileSize(stats?.total_size ?? 0)}</div>
                   </CardContent>
                 </Card>
 
@@ -308,7 +472,7 @@ export function PhotoGrid() {
                     </CardTitle>
                   </CardHeader>
                   <CardContent>
-                    <div className="text-2xl font-bold">{stats.recentCount} 枚</div>
+                    <div className="text-2xl font-bold">{stats?.recent_count ?? 0} 枚</div>
                   </CardContent>
                 </Card>
 
@@ -320,7 +484,7 @@ export function PhotoGrid() {
                   </CardHeader>
                   <CardContent>
                     <div className="text-2xl font-bold">
-                      {stats.thumbnailCount} / {stats.totalPhotos}
+                      {stats?.thumbnail_count ?? 0} / {stats?.total_count ?? 0}
                     </div>
                   </CardContent>
                 </Card>
@@ -433,7 +597,30 @@ export function PhotoGrid() {
 
       {/* メインコンテンツ */}
       <main className="flex-1 overflow-hidden">
-        <ScrollArea className="h-full">
+        <div
+          ref={scrollContainerRef}
+          className="h-full overflow-y-auto"
+          onScroll={(e) => {
+            const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
+            const distanceFromBottom = scrollHeight - scrollTop - clientHeight;
+
+            // デバッグ用（最初の数回だけログ）
+            if (Math.random() < 0.1) { // 10%の確率でログ
+              console.log('Scroll event:', {
+                scrollTop,
+                scrollHeight,
+                clientHeight,
+                distanceFromBottom,
+                shouldLoad: distanceFromBottom < 200
+              });
+            }
+
+            // スクロール位置が底から200px以内なら追加読み込み
+            if (distanceFromBottom < 200) {
+              loadMorePhotos();
+            }
+          }}
+        >
           <div className="p-6">
             {/* サムネイル生成中のプログレスバー */}
             {regenerating && (
@@ -449,10 +636,10 @@ export function PhotoGrid() {
             {/* ヘッダー */}
             <div className="mb-6">
               <h2 className="text-2xl font-bold">
-                {filteredAndSortedPhotos.length} 枚の写真
+                写真
                 {filteredAndSortedPhotos.length !== photos.length && (
                   <span className="text-lg text-muted-foreground ml-2 font-normal">
-                    (全 {photos.length} 枚中)
+                    (フィルタ中: {filteredAndSortedPhotos.length} 枚)
                   </span>
                 )}
               </h2>
@@ -460,41 +647,76 @@ export function PhotoGrid() {
 
             {/* 写真グリッド */}
             <div className={`grid ${getGridColumns()} gap-4`}>
-              {filteredAndSortedPhotos.map((photo, index) => (
-                <div
-                  key={photo.id}
-                  className="group relative aspect-square overflow-hidden rounded-lg bg-muted cursor-pointer transition-all hover:shadow-xl hover:shadow-primary/20 hover:scale-[1.02]"
-                  onClick={() => handlePhotoClick(photo, index)}
-                >
-                  <img
-                    src={getImageSrc(photo)}
-                    alt={photo.filename}
-                    className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
-                    loading="lazy"
-                    onError={(e) => {
-                      console.error("Failed to load image:", photo.filepath, photo.thumbnail_path);
-                      e.currentTarget.style.display = "none";
-                    }}
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300">
-                    <div className="absolute bottom-0 left-0 right-0 p-3">
-                      <div className="text-white text-sm truncate font-semibold mb-1">
-                        {photo.filename}
+              {filteredAndSortedPhotos.map((photo, index) => {
+                const imageSrc = getImageSrc(photo);
+
+                // デバッグ: 最初の10枚だけログ出力
+                if (index < 10) {
+                  console.log(`Photo ${index}:`, {
+                    id: photo.id,
+                    filename: photo.filename,
+                    has_thumbnail: !!photo.thumbnail_path,
+                    has_preview: !!photo.preview_path,
+                    imageSrc: imageSrc?.substring(0, 100)
+                  });
+                }
+
+                return (
+                  <div
+                    key={photo.id}
+                    className="group relative aspect-square overflow-hidden rounded-lg bg-muted cursor-pointer transition-all hover:shadow-xl hover:shadow-primary/20 hover:scale-[1.02]"
+                    onClick={() => handlePhotoClick(photo, index)}
+                  >
+                    {imageSrc ? (
+                      <img
+                        src={imageSrc}
+                        alt={photo.filename}
+                        className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
+                        loading="lazy"
+                        onError={(e) => {
+                          console.error("Failed to load image:", photo.filepath, photo.thumbnail_path);
+                          e.currentTarget.style.display = "none";
+                        }}
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center bg-muted">
+                        <ImageIcon className="h-12 w-12 text-muted-foreground/40" />
                       </div>
-                      <div className="text-white/90 text-xs">
-                        {new Date(photo.taken_at).toLocaleDateString("ja-JP", {
-                          year: "numeric",
-                          month: "long",
-                          day: "numeric",
-                        })}
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300">
+                      <div className="absolute bottom-0 left-0 right-0 p-3">
+                        <div className="text-white text-sm truncate font-semibold mb-1">
+                          {photo.filename}
+                        </div>
+                        <div className="text-white/90 text-xs">
+                          {new Date(photo.taken_at).toLocaleDateString("ja-JP", {
+                            year: "numeric",
+                            month: "long",
+                            day: "numeric",
+                          })}
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
+
+            {/* ローディング表示 */}
+            {loadingMore && (
+              <div className="flex justify-center items-center py-8">
+                <div className="text-muted-foreground">読み込み中...</div>
+              </div>
+            )}
+
+            {/* すべて読み込み済み */}
+            {!hasMore && photos.length > 0 && (
+              <div className="flex justify-center items-center py-8">
+                <div className="text-muted-foreground text-sm">すべての写真を読み込みました</div>
+              </div>
+            )}
           </div>
-        </ScrollArea>
+        </div>
       </main>
 
       {selectedPhoto && (

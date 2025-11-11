@@ -37,6 +37,7 @@ export interface UiConfig {
 export interface MonitoringConfig {
   auto_start: boolean;
   scan_on_startup: boolean;
+  initial_scan_completed: boolean;
   watch_log_file: boolean;
 }
 

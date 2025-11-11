@@ -36,15 +36,12 @@ CREATE TABLE IF NOT EXISTS photos (
     width INTEGER,
     height INTEGER,
 
+    preview_path TEXT,
     thumbnail_path TEXT,
 
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
-"#;
-
-pub const MIGRATION_ADD_THUMBNAIL_PATH: &str = r#"
-ALTER TABLE photos ADD COLUMN thumbnail_path TEXT;
 "#;
 
 pub const CREATE_TABLE_TAGS: &str = r#"
@@ -113,20 +110,6 @@ pub fn apply_migrations(conn: &Connection) -> rusqlite::Result<()> {
     }
     conn.execute_batch(CREATE_VIRTUAL_TABLE_PHOTOS_FTS)?;
     
-    // Apply column migrations
-    if !column_exists(conn, "photos", "thumbnail_path")? {
-        conn.execute_batch(MIGRATION_ADD_THUMBNAIL_PATH)?;
-    }
-    
     Ok(())
-}
-
-fn column_exists(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
-    let query = format!("PRAGMA table_info({})", table);
-    let mut stmt = conn.prepare(&query)?;
-    let columns: Vec<String> = stmt
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(columns.iter().any(|c| c == column))
 }
 

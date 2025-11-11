@@ -6,7 +6,8 @@
 use std::sync::OnceLock;
 
 use anyhow::Result;
-use lensy_backend::{commands, state::AppState};
+use lensy_backend::{commands, config::AppConfig, ingest::scan_and_ingest_undetected_photos, state::AppState};
+use std::path::PathBuf;
 use tauri::Manager;
 use tracing::{error, info};
 use tracing_subscriber::{fmt, EnvFilter};
@@ -29,10 +30,16 @@ fn run() -> Result<()> {
             let app_handle = app.handle();
             let startup_state = app_handle.state::<AppState>().inner().clone();
             tauri::async_runtime::spawn(async move {
+                // Start background services
                 if let Err(err) = startup_state.start_services().await {
                     error!(error = ?err, "Failed to start background services");
                 } else {
                     info!("Background services started");
+                }
+
+                // Scan for undetected photos on startup
+                if let Err(err) = scan_undetected_photos_on_startup(&startup_state).await {
+                    error!(error = ?err, "Failed to scan for undetected photos on startup");
                 }
             });
 
@@ -51,6 +58,8 @@ fn run() -> Result<()> {
         .invoke_handler(tauri::generate_handler![
             commands::greet,
             commands::get_photos,
+            commands::get_photos_count,
+            commands::get_photo_stats,
             commands::get_photo_detail,
             commands::get_tags,
             commands::create_tag,
@@ -68,7 +77,13 @@ fn run() -> Result<()> {
             commands::get_latest_log_event,
             commands::generate_thumbnail,
             commands::get_thumbnail_path,
-            commands::regenerate_all_thumbnails
+            commands::regenerate_all_thumbnails,
+            commands::scan_undetected_photos,
+            commands::scan_specific_folder,
+            commands::cleanup_missing_photos,
+            commands::verify_and_repair_thumbnails,
+            commands::generate_previews,
+            commands::generate_thumbnails
         ])
         .run(tauri::generate_context!())?;
 
@@ -89,3 +104,45 @@ fn init_tracing() {
             .init();
     });
 }
+
+async fn scan_undetected_photos_on_startup(state: &AppState) -> Result<()> {
+    let mut config = AppConfig::load_or_default()?;
+    
+    // Skip if initial scan is already completed and scan_on_startup is false
+    if config.monitoring.initial_scan_completed && !config.monitoring.scan_on_startup {
+        info!("Startup scan skipped (already completed and scan_on_startup is disabled)");
+        return Ok(());
+    }
+
+    info!("Scanning for undetected photos on startup");
+
+    let photos_path = config.paths.vrchat_photos.replace("%USERPROFILE%", &std::env::var("USERPROFILE").unwrap_or_default());
+    let photos_dir = PathBuf::from(&photos_path);
+
+    if !photos_dir.exists() {
+        info!(
+            directory = %photos_dir.display(),
+            "VRChat photos directory does not exist, skipping scan"
+        );
+        return Ok(());
+    }
+
+    let ingested_count = scan_and_ingest_undetected_photos(state.database(), &photos_dir).await?;
+    info!(
+        count = ingested_count,
+        "Startup scan completed"
+    );
+
+    // Mark initial scan as completed
+    if !config.monitoring.initial_scan_completed {
+        config.monitoring.initial_scan_completed = true;
+        if let Err(err) = config.save() {
+            error!(error = ?err, "Failed to save config after initial scan");
+        } else {
+            info!("Initial scan marked as completed");
+        }
+    }
+
+    Ok(())
+}
+
