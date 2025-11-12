@@ -12,10 +12,14 @@ use crate::osc::params::{
 };
 use crate::state::{AppState, MonitoringStatus};
 
+/// Default pagination limit for photo queries.
 const DEFAULT_PHOTO_LIMIT: usize = 50;
 
+/// Result type for all Tauri commands, wrapping errors in a serializable format.
 pub type CommandResult<T> = std::result::Result<T, CommandError>;
 
+/// Error type for Tauri command results.
+/// Provides a serializable error message that can be sent to the frontend.
 #[derive(Debug, Serialize)]
 pub struct CommandError {
     pub message: String,
@@ -35,6 +39,8 @@ impl From<anyhow::Error> for CommandError {
     }
 }
 
+/// Photo summary data transfer object for frontend display.
+/// Contains all camera parameters and metadata for a single photo.
 #[derive(Debug, Serialize)]
 pub struct PhotoSummary {
     pub id: i64,
@@ -52,12 +58,14 @@ pub struct PhotoSummary {
     pub updated_at: String,
 }
 
+/// Photo detail response including associated tags.
 #[derive(Debug, Serialize)]
 pub struct PhotoDetail {
     pub photo: PhotoSummary,
     pub tags: Vec<TagDto>,
 }
 
+/// Tag data transfer object.
 #[derive(Debug, Serialize)]
 pub struct TagDto {
     pub id: i64,
@@ -66,6 +74,7 @@ pub struct TagDto {
     pub created_at: String,
 }
 
+/// File metadata DTO containing image dimensions and file size.
 #[derive(Debug, Serialize)]
 pub struct FileMetadataDto {
     pub filesize: Option<i64>,
@@ -73,6 +82,7 @@ pub struct FileMetadataDto {
     pub height: Option<i64>,
 }
 
+/// Log event DTO for VRChat screenshot detection events.
 #[derive(Debug, Serialize)]
 pub struct LogEventDto {
     pub log_file: String,
@@ -80,6 +90,7 @@ pub struct LogEventDto {
     pub captured_at: String,
 }
 
+/// Monitoring status DTO showing current state of background services.
 #[derive(Debug, Serialize)]
 pub struct MonitoringStatusDto {
     pub osc_running: bool,
@@ -88,6 +99,7 @@ pub struct MonitoringStatusDto {
     pub log_directory: String,
 }
 
+/// Paginated photos response with total count and pagination flag.
 #[derive(Debug, Serialize)]
 pub struct PhotosResponse {
     pub photos: Vec<PhotoSummary>,
@@ -95,6 +107,14 @@ pub struct PhotosResponse {
     pub has_more: bool,
 }
 
+/// Retrieves a paginated list of photos with metadata.
+/// 
+/// Filters out photos whose files no longer exist on disk.
+/// Returns total count for pagination UI and a flag indicating if more records exist.
+/// 
+/// # Arguments
+/// * `limit` - Maximum number of photos to return (defaults to 50)
+/// * `offset` - Number of records to skip for pagination (defaults to 0)
 #[tauri::command]
 pub fn get_photos(
     state: State<'_, AppState>,
@@ -157,6 +177,7 @@ pub fn get_photos(
     })
 }
 
+/// Returns the total count of photos in the database.
 #[tauri::command]
 pub fn get_photos_count(state: State<'_, AppState>) -> CommandResult<i64> {
     let count = state
@@ -166,6 +187,7 @@ pub fn get_photos_count(state: State<'_, AppState>) -> CommandResult<i64> {
     Ok(count)
 }
 
+/// Photo statistics DTO for dashboard display.
 #[derive(Debug, Serialize)]
 pub struct PhotoStatsDto {
     pub total_count: i64,
@@ -174,6 +196,8 @@ pub struct PhotoStatsDto {
     pub thumbnail_count: i64,
 }
 
+/// Retrieves aggregate statistics about the photo library.
+/// Includes total count, storage size, recent photos count, and thumbnail count.
 #[tauri::command]
 pub fn get_photo_stats(state: State<'_, AppState>) -> CommandResult<PhotoStatsDto> {
     let stats = state
@@ -523,16 +547,20 @@ pub async fn regenerate_all_thumbnails(
     Ok(count)
 }
 
+/// Result of photo scanning operation.
 #[derive(Debug, Serialize)]
 pub struct ScanResult {
     pub ingested_count: usize,
 }
 
+/// Result of database cleanup operation.
 #[derive(Debug, Serialize)]
 pub struct CleanupResult {
     pub removed_count: usize,
 }
 
+/// Result of thumbnail verification and repair operation.
+/// Contains detailed statistics about missing, corrupted, and repaired thumbnails.
 #[derive(Debug, Serialize)]
 pub struct RepairResult {
     pub missing_preview: usize,
@@ -642,7 +670,26 @@ pub async fn cleanup_missing_photos(
     Ok(CleanupResult { removed_count })
 }
 
-/// Verify and repair corrupted or missing thumbnails
+/// Verifies integrity of all thumbnails and repairs missing or corrupted ones.
+/// 
+/// This maintenance command scans all photos in the database and checks:
+/// - Whether preview and thumbnail files exist on disk
+/// - Whether existing thumbnail files are valid images
+/// 
+/// For any missing or corrupted thumbnails, regenerates them with the appropriate quality level.
+/// Uses parallel processing for efficient repair of large photo libraries.
+/// 
+/// # Returns
+/// A `RepairResult` containing detailed statistics about:
+/// - Number of missing previews/thumbnails found
+/// - Number of corrupted previews/thumbnails found
+/// - Number of previews/thumbnails successfully repaired
+/// 
+/// # Behavior
+/// - Scans all photos in the database
+/// - Validates both preview and standard thumbnail paths
+/// - Regenerates missing or corrupted thumbnails
+/// - Emits events for real-time frontend updates during repair
 #[tauri::command]
 pub async fn verify_and_repair_thumbnails(
     state: State<'_, AppState>,
@@ -812,7 +859,13 @@ pub async fn verify_and_repair_thumbnails(
     })
 }
 
-/// Check if an image file is valid by attempting to read its metadata
+/// Validates whether an image file can be read successfully.
+/// 
+/// Attempts to open and detect the image format. Returns false if the file
+/// is corrupted, missing, or not a valid image format.
+/// 
+/// # Arguments
+/// * `path` - Path to the image file to validate
 fn is_valid_image(path: &std::path::Path) -> bool {
     use image::io::Reader as ImageReader;
     
@@ -822,7 +875,23 @@ fn is_valid_image(path: &std::path::Path) -> bool {
     }
 }
 
-/// Generate preview thumbnails for specific photos (prioritizes visible photos)
+/// Generates low-quality preview thumbnails for specified photos.
+/// 
+/// This is the first stage of the 3-stage thumbnail generation system.
+/// Previews are 64x64 JPEG images at quality 60, optimized for fast loading.
+/// Processes up to 8 thumbnails concurrently for better performance.
+/// 
+/// Emits `preview-generated` events to the frontend as each preview completes,
+/// allowing real-time UI updates.
+/// 
+/// # Arguments
+/// * `photo_ids` - List of photo IDs to generate previews for
+/// 
+/// # Behavior
+/// - Skips photos that already have previews
+/// - Processes photos in parallel (buffer_unordered with 8 concurrent tasks)
+/// - Updates database with preview paths
+/// - Emits events for real-time frontend updates
 #[tauri::command]
 pub async fn generate_previews(
     state: State<'_, AppState>,
@@ -889,7 +958,24 @@ pub async fn generate_previews(
     Ok(())
 }
 
-/// Generate standard thumbnails for specific photos (background task)
+/// Generates high-quality standard thumbnails for specified photos.
+/// 
+/// This is the second stage of the 3-stage thumbnail generation system.
+/// Standard thumbnails are 200x200 JPEG images at quality 85, providing
+/// better visual quality for the main photo grid.
+/// Processes up to 6 thumbnails concurrently (fewer than previews due to higher processing cost).
+/// 
+/// Emits `thumbnail-generated` events to the frontend as each thumbnail completes,
+/// allowing progressive enhancement of photo display quality.
+/// 
+/// # Arguments
+/// * `photo_ids` - List of photo IDs to generate standard thumbnails for
+/// 
+/// # Behavior
+/// - Skips photos that already have standard thumbnails
+/// - Processes photos in parallel (buffer_unordered with 6 concurrent tasks)
+/// - Updates database with thumbnail paths
+/// - Emits events for real-time frontend updates
 #[tauri::command]
 pub async fn generate_thumbnails(
     state: State<'_, AppState>,

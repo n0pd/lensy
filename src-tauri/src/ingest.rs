@@ -12,8 +12,10 @@ use crate::log_monitor::LogEvent;
 use crate::osc::params::CameraSnapshot;
 use crate::thumbnail::{generate_thumbnail_with_quality, ThumbnailConfig, ThumbnailQuality};
 
+/// Expected image formats for VRChat screenshots.
 const EXPECTED_IMAGE_FORMATS: &[ImageFormat] = &[ImageFormat::Png, ImageFormat::Jpeg];
 
+/// Progress information for photo scanning operations.
 #[derive(Clone, Debug, Serialize)]
 pub struct ScanProgress {
     pub phase: ScanPhase,
@@ -22,21 +24,49 @@ pub struct ScanProgress {
     pub message: String,
 }
 
+/// Phases of the photo scanning process.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ScanPhase {
+    /// Scanning the file system for photos
     Scanning,
+    /// Ingesting photos into the database
     Ingesting,
+    /// Generating thumbnails
     Thumbnails,
+    /// Scan complete
     Complete,
 }
 
+/// Event payload for thumbnail generation completion.
 #[derive(Clone, Debug, Serialize)]
 pub struct ThumbnailGenerated {
     pub photo_id: i64,
     pub thumbnail_path: String,
 }
 
+/// Ingests a VRChat screenshot into the database with camera parameters.
+/// 
+/// This is the primary ingestion function called when a new screenshot is detected
+/// via log monitoring. It correlates the log event with OSC camera snapshot data.
+/// 
+/// Generates a low-quality preview thumbnail immediately for fast display.
+/// Standard quality thumbnails are generated later via background tasks.
+/// 
+/// # Arguments
+/// * `database` - Database connection
+/// * `event` - Log event containing screenshot path and timestamp
+/// * `snapshot` - Camera parameters captured via OSC at screenshot time
+/// 
+/// # Returns
+/// The database ID of the inserted/updated photo record.
+/// 
+/// # Behavior
+/// - Extracts filename from path
+/// - Reads file metadata (size, dimensions)
+/// - Generates preview thumbnail (64x64, quality 60)
+/// - Inserts or updates photo record in database
+/// - Does NOT generate standard thumbnail (deferred to background task)
 pub async fn ingest_log_event(
     database: &Database,
     event: &LogEvent,
@@ -94,6 +124,10 @@ pub async fn ingest_log_event(
     Ok(photo_id)
 }
 
+/// Extracts the filename component from a file path.
+/// 
+/// # Errors
+/// Returns an error if the path has no filename or contains invalid UTF-8.
 fn extract_filename(path: &Path) -> Result<String> {
     let os_str = path
         .file_name()
@@ -104,6 +138,11 @@ fn extract_filename(path: &Path) -> Result<String> {
     Ok(filename.to_owned())
 }
 
+/// Reads image dimensions asynchronously using a blocking task.
+/// 
+/// # Returns
+/// - `Some((width, height))` if the image exists and can be read
+/// - `None` if the file doesn't exist or isn't a valid image
 async fn image_dimensions(path: &Path) -> Result<Option<(u32, u32)>> {
     let path = path.to_owned();
     task::spawn_blocking(move || read_image_dimensions(&path))
@@ -111,6 +150,10 @@ async fn image_dimensions(path: &Path) -> Result<Option<(u32, u32)>> {
         .context("image dimension task cancelled")?
 }
 
+/// Reads image dimensions from a file, validating the format.
+/// 
+/// Only accepts PNG and JPEG formats (VRChat screenshot formats).
+/// Returns None for missing files or unsupported formats.
 fn read_image_dimensions(path: &Path) -> Result<Option<(u32, u32)>> {
     if !path.exists() {
         return Ok(None);
@@ -211,11 +254,29 @@ mod tests {
     }
 }
 
-/// Scans the VRChat photos directory for undetected photos and ingests them
-/// VRChat stores photos in subdirectories like VRChat/yyyy-MM/
+/// Scans the VRChat photos directory for undetected photos and ingests them.
+/// 
+/// VRChat stores photos in dated subdirectories with the format `YYYY-MM/`.
+/// This function recursively scans these directories, identifies photos not
+/// yet in the database, and ingests them WITHOUT generating thumbnails.
+/// 
+/// Thumbnail generation is handled separately by background tasks for better
+/// performance and responsiveness.
 /// 
 /// # Arguments
-/// * `emit_progress` - Optional callback to emit progress updates
+/// * `database` - Database connection
+/// * `photos_dir` - Root VRChat photos directory (e.g., `Pictures/VRChat`)
+/// * `emit_progress` - Optional callback for progress updates to UI
+/// 
+/// # Returns
+/// The number of photos successfully ingested.
+/// 
+/// # Behavior
+/// - Validates directory names match `YYYY-MM` format
+/// - Filters out already-ingested photos via database lookup
+/// - Ingests only metadata and preview thumbnails
+/// - Emits progress events during scanning and ingestion phases
+/// - Does NOT generate standard thumbnails (deferred to separate commands)
 pub async fn scan_and_ingest_undetected_photos_with_progress<F>(
     database: &Database,
     photos_dir: &Path,
@@ -317,7 +378,9 @@ where
     Ok(ingested_count)
 }
 
-/// Legacy function without progress reporting
+/// Legacy wrapper for photo scanning without progress callbacks.
+/// 
+/// For new code, prefer `scan_and_ingest_undetected_photos_with_progress`.
 pub async fn scan_and_ingest_undetected_photos(
     database: &Database,
     photos_dir: &Path,
@@ -325,7 +388,19 @@ pub async fn scan_and_ingest_undetected_photos(
     scan_and_ingest_undetected_photos_with_progress(database, photos_dir, None::<fn(ScanProgress)>).await
 }
 
-/// Recursively scans a directory and its subdirectories for photo files
+/// Recursively scans a directory tree for undetected photo files.
+/// 
+/// Filters out:
+/// - Files already in the database (via `existing_paths` lookup)
+/// - Non-image files
+/// - Files in invalid directory structures
+/// 
+/// # Arguments
+/// * `dir` - Root directory to scan
+/// * `existing_paths` - Set of file paths already in the database
+/// 
+/// # Returns
+/// A vector of paths to undetected photo files.
 fn scan_directory_recursive<'a>(
     dir: &'a Path,
     existing_paths: &'a std::collections::HashSet<PathBuf>,
@@ -387,7 +462,20 @@ fn scan_directory_recursive<'a>(
     })
 }
 
-/// Checks if a directory name matches VRChat's yyyy-MM format
+/// Validates whether a directory name matches VRChat's date folder format.
+/// 
+/// VRChat organizes screenshots in folders named `YYYY-MM` (e.g., "2025-01").
+/// This function ensures we only scan valid date folders.
+/// 
+/// # Arguments
+/// * `dir_name` - Directory name to validate
+/// 
+/// # Returns
+/// `true` if the name matches `YYYY-MM` format with valid month (01-12).
+/// 
+/// # Examples
+/// - Valid: "2025-01", "2024-12", "2023-06"
+/// - Invalid: "2025-1" (single digit), "25-01" (two digit year), "Screenshots"
 fn is_valid_vrchat_date_folder(dir_name: &str) -> bool {
     // Check format: exactly "yyyy-MM" (e.g., "2025-01")
     if dir_name.len() != 7 {
@@ -417,8 +505,20 @@ fn is_valid_vrchat_date_folder(dir_name: &str) -> bool {
     }
 }
 
-/// Ingests a single undetected photo without OSC data
-/// This version includes thumbnail generation (kept for backward compatibility)
+/// [DEPRECATED] Ingests a single photo with immediate preview thumbnail generation.
+/// 
+/// This function generates a preview thumbnail during ingestion, which can slow down
+/// bulk scanning operations. Kept for backward compatibility but not recommended.
+/// 
+/// For new code, use `ingest_undetected_photo_without_thumbnail` instead, which
+/// defers all thumbnail generation to background tasks.
+/// 
+/// # Arguments
+/// * `database` - Database connection
+/// * `path` - Path to the photo file
+/// 
+/// # Returns
+/// The database ID of the inserted photo record.
 #[allow(dead_code)]
 async fn ingest_undetected_photo(database: &Database, path: &Path) -> Result<i64> {
     let filename = extract_filename(path)?;
@@ -475,8 +575,28 @@ async fn ingest_undetected_photo(database: &Database, path: &Path) -> Result<i64
     Ok(photo_id)
 }
 
-/// Ingests a single undetected photo without generating any thumbnails
-/// All thumbnail generation is deferred for better performance
+/// Ingests a single undetected photo into the database WITHOUT generating thumbnails.
+/// 
+/// This is the preferred ingestion function for bulk scanning operations.
+/// It registers the photo in the database immediately but defers all thumbnail
+/// generation to separate background tasks, significantly improving scan performance.
+/// 
+/// Since the photo wasn't captured via VRChat log monitoring, there's no OSC
+/// camera data available. Uses default camera parameters and file modified time
+/// as the timestamp.
+/// 
+/// # Arguments
+/// * `database` - Database connection
+/// * `path` - Path to the photo file
+/// 
+/// # Returns
+/// The database ID of the inserted photo record.
+/// 
+/// # Behavior
+/// - Reads file metadata (size, dimensions, modified time)
+/// - Creates default camera snapshot (no OSC data)
+/// - Inserts photo record with NULL preview_path and thumbnail_path
+/// - Does NOT generate any thumbnails (deferred to `generate_previews` command)
 async fn ingest_undetected_photo_without_thumbnail(database: &Database, path: &Path) -> Result<i64> {
     let filename = extract_filename(path)?;
 
