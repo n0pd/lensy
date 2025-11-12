@@ -22,6 +22,18 @@ import {
   AlertDialogTitle,
 } from "./ui/alert-dialog";
 
+/**
+ * Settings panel component for app configuration and maintenance.
+ * 
+ * Features:
+ * - VRChat paths configuration
+ * - OSC settings
+ * - Thumbnail quality settings
+ * - UI preferences
+ * - Monitoring options
+ * - Performance settings
+ * - Maintenance operations (scan, cleanup, repair)
+ */
 export function Settings() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [loading, setLoading] = useState(true);
@@ -123,6 +135,12 @@ export function Settings() {
     }
   };
 
+  /**
+   * Initiates a scan of the VRChat photos directory for undetected photos.
+   * 
+   * Scans dated folders (YYYY-MM format) and ingests photos not yet in the database.
+   * Progress updates are received via 'scan-progress' events.
+   */
   const handleScanPhotos = async () => {
     setIsScanning(true);
     setScanProgress(null);
@@ -137,6 +155,12 @@ export function Settings() {
     }
   };
 
+  /**
+   * Removes database records for photos whose files no longer exist on disk.
+   * 
+   * This cleanup operation scans all photo records and deletes entries
+   * where the source file has been moved or deleted.
+   */
   const handleCleanupMissing = async () => {
     setIsCleaning(true);
 
@@ -152,6 +176,15 @@ export function Settings() {
     }
   };
 
+  /**
+   * Verifies integrity of all thumbnails and repairs missing or corrupted ones.
+   * 
+   * Checks both preview (64x64) and standard (200x200) thumbnails for:
+   * - Missing files
+   * - Corrupted image files
+   * 
+   * Regenerates any problematic thumbnails and displays detailed statistics.
+   */
   const handleRepairThumbnails = async () => {
     setIsRepairing(true);
 

@@ -9,6 +9,7 @@ use crate::osc::params::{
     RangeParameters, StabilizerMode,
 };
 
+/// Column list for SELECT queries on the photos table.
 const PHOTO_COLUMN_LIST: &str = "id, filepath, filename, taken_at, \
      zoom_normalized, aperture_normalized, exposure_normalized, distance_normalized, \
      zoom_min, zoom_max, aperture_min, aperture_max, exposure_range, distance_min, distance_max, \
@@ -16,6 +17,11 @@ const PHOTO_COLUMN_LIST: &str = "id, filepath, filename, taken_at, \
      af_mode, af_speed, tracking_speed, focus_lock, stabilizer, position_mode, \
      filesize, width, height, preview_path, thumbnail_path, created_at, updated_at";
 
+/// SQL for inserting or updating a photo record (UPSERT).
+/// 
+/// Uses ON CONFLICT(filepath) to update existing records while preserving
+/// non-NULL values. This allows incremental updates to camera parameters
+/// from OSC data without overwriting file metadata.
 const UPSERT_PHOTO_SQL: &str = r#"
 INSERT INTO photos (
     filepath,
@@ -110,6 +116,7 @@ ON CONFLICT(filepath) DO UPDATE SET
     updated_at = CURRENT_TIMESTAMP;
 "#;
 
+/// Data transfer object for inserting photos into the database.
 #[derive(Clone, Debug)]
 pub struct PhotoInsert<'a> {
     pub filepath: &'a Path,
@@ -123,6 +130,7 @@ pub struct PhotoInsert<'a> {
     pub thumbnail_path: Option<&'a str>,
 }
 
+/// Complete photo record retrieved from the database.
 #[derive(Clone, Debug)]
 pub struct PhotoRecord {
     pub id: i64,
@@ -140,6 +148,7 @@ pub struct PhotoRecord {
     pub updated_at: DateTime<Utc>,
 }
 
+/// File metadata stored in the database.
 #[derive(Clone, Debug, Default)]
 pub struct FileMetadata {
     pub filesize: Option<i64>,
@@ -147,6 +156,7 @@ pub struct FileMetadata {
     pub height: Option<i64>,
 }
 
+/// Tag record from the database.
 #[derive(Clone, Debug)]
 pub struct TagRecord {
     pub id: i64,
@@ -155,6 +165,22 @@ pub struct TagRecord {
     pub created_at: DateTime<Utc>,
 }
 
+/// Inserts or updates a photo record in the database.
+/// 
+/// Uses UPSERT semantics (INSERT ... ON CONFLICT DO UPDATE) to handle
+/// both new photos and updates to existing records. The filepath is the
+/// unique key for conflict resolution.
+/// 
+/// When updating an existing record, preserves existing non-NULL values
+/// using COALESCE, allowing incremental updates from different sources
+/// (e.g., log events vs. manual scans).
+/// 
+/// # Arguments
+/// * `conn` - Database connection
+/// * `photo` - Photo data to insert/update
+/// 
+/// # Returns
+/// The database ID of the inserted or updated photo record.
 pub fn upsert_photo(conn: &Connection, photo: &PhotoInsert<'_>) -> Result<i64> {
     let filepath = photo.filepath.to_string_lossy().into_owned();
 
@@ -223,6 +249,11 @@ pub fn upsert_photo(conn: &Connection, photo: &PhotoInsert<'_>) -> Result<i64> {
     Ok(id)
 }
 
+/// Retrieves a photo record by its database ID.
+/// 
+/// # Returns
+/// - `Some(PhotoRecord)` if the photo exists
+/// - `None` if no photo with the given ID exists
 pub fn get_photo_by_id(conn: &Connection, id: i64) -> Result<Option<PhotoRecord>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {} FROM photos WHERE id = ?1",
@@ -232,6 +263,11 @@ pub fn get_photo_by_id(conn: &Connection, id: i64) -> Result<Option<PhotoRecord>
     Ok(result)
 }
 
+/// Retrieves a photo record by its file path.
+/// 
+/// # Returns
+/// - `Some(PhotoRecord)` if the photo exists
+/// - `None` if no photo with the given path exists
 pub fn get_photo_by_path(conn: &Connection, path: &Path) -> Result<Option<PhotoRecord>> {
     let path_str = path.to_string_lossy();
     let mut stmt = conn.prepare(&format!(
@@ -244,6 +280,10 @@ pub fn get_photo_by_path(conn: &Connection, path: &Path) -> Result<Option<PhotoR
     Ok(result)
 }
 
+/// Retrieves the most recent photos, ordered by taken_at descending.
+/// 
+/// This is a convenience wrapper around `list_recent_photos_paginated`
+/// with offset=0.
 pub fn list_recent_photos(conn: &Connection, limit: usize) -> Result<Vec<PhotoRecord>> {
     list_recent_photos_paginated(conn, limit, 0)
 }
@@ -266,6 +306,14 @@ pub fn count_photos(conn: &Connection) -> Result<i64> {
     Ok(count)
 }
 
+/// Retrieves all photos from the database, ordered by taken_at descending.
+/// 
+/// This function is primarily used for maintenance operations like thumbnail
+/// verification and repair, where all photos need to be checked.
+/// 
+/// # Warning
+/// This loads all photos into memory. For large libraries, use paginated
+/// queries like `list_recent_photos_paginated` instead.
 pub fn get_all_photos(conn: &Connection) -> Result<Vec<PhotoRecord>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {} FROM photos ORDER BY taken_at DESC",
@@ -379,6 +427,18 @@ pub fn update_tag(
     Ok(())
 }
 
+/// Updates the standard quality thumbnail path for a photo.
+/// 
+/// This function is called after a standard thumbnail (200x200, quality 85)
+/// has been generated to update the database record.
+/// 
+/// # Arguments
+/// * `conn` - Database connection
+/// * `photo_id` - ID of the photo to update
+/// * `thumbnail_path` - Path to the generated thumbnail, or None to clear
+/// 
+/// # Errors
+/// Returns an error if the photo ID doesn't exist.
 pub fn update_photo_thumbnail(
     conn: &Connection,
     photo_id: i64,
@@ -394,6 +454,18 @@ pub fn update_photo_thumbnail(
     Ok(())
 }
 
+/// Updates the preview quality thumbnail path for a photo.
+/// 
+/// This function is called after a preview thumbnail (64x64, quality 60)
+/// has been generated to update the database record.
+/// 
+/// # Arguments
+/// * `conn` - Database connection
+/// * `photo_id` - ID of the photo to update
+/// * `preview_path` - Path to the generated preview, or None to clear
+/// 
+/// # Errors
+/// Returns an error if the photo ID doesn't exist.
 pub fn update_photo_preview(
     conn: &Connection,
     photo_id: i64,

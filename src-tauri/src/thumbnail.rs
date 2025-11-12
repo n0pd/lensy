@@ -6,14 +6,27 @@ use image::DynamicImage;
 use tokio::fs;
 use tracing::{debug, info, warn};
 
-/// Thumbnail quality presets
+/// Thumbnail quality presets for the 3-stage thumbnail generation system.
+/// 
+/// - **Preview**: Fast-loading 64x64 placeholder images at quality 60
+/// - **Standard**: High-quality 200x200 thumbnails at quality 85
 #[derive(Clone, Debug)]
 pub enum ThumbnailQuality {
-    Preview,  // 64x64, low quality for instant display
-    Standard, // 200x200, normal quality
+    /// Low-quality preview: 64x64 pixels, JPEG quality 60
+    /// Used for instant display while standard thumbnails are generated
+    Preview,
+    
+    /// Standard quality: 200x200 pixels, JPEG quality 85
+    /// Used for final display in the photo grid
+    Standard,
 }
 
 impl ThumbnailQuality {
+    /// Returns the pixel dimensions (width, height) for this quality level.
+    /// 
+    /// # Returns
+    /// - Preview: (64, 64)
+    /// - Standard: (200, 200)
     pub fn dimensions(&self) -> (u32, u32) {
         match self {
             ThumbnailQuality::Preview => (64, 64),
@@ -21,6 +34,11 @@ impl ThumbnailQuality {
         }
     }
     
+    /// Returns the JPEG compression quality (1-100) for this quality level.
+    /// 
+    /// # Returns
+    /// - Preview: 60 (lower quality, smaller file size)
+    /// - Standard: 85 (higher quality, balanced file size)
     pub fn quality(&self) -> u8 {
         match self {
             ThumbnailQuality::Preview => 60,
@@ -28,6 +46,11 @@ impl ThumbnailQuality {
         }
     }
     
+    /// Returns the filename suffix used to differentiate thumbnail types.
+    /// 
+    /// # Returns
+    /// - Preview: "_preview"
+    /// - Standard: "" (no suffix)
     pub fn filename_suffix(&self) -> &str {
         match self {
             ThumbnailQuality::Preview => "_preview",
@@ -36,11 +59,14 @@ impl ThumbnailQuality {
     }
 }
 
-/// Default thumbnail dimensions (standard quality)
+/// Default thumbnail dimensions for standard quality.
 const THUMBNAIL_WIDTH: u32 = 200;
 const THUMBNAIL_HEIGHT: u32 = 200;
 
-/// Thumbnail generation configuration
+/// Configuration for thumbnail generation.
+/// 
+/// Defines output dimensions, JPEG quality, and the cache directory where
+/// thumbnails are stored. Defaults to LOCALAPPDATA/Lensy/thumbnails on Windows.
 #[derive(Clone, Debug)]
 pub struct ThumbnailConfig {
     pub width: u32,
@@ -64,7 +90,32 @@ impl Default for ThumbnailConfig {
     }
 }
 
-/// Generate a thumbnail for an image file with specified quality
+/// Generates a thumbnail for an image file with the specified quality level.
+/// 
+/// This is the core thumbnail generation function used throughout the app.
+/// It creates a resized JPEG thumbnail with the dimensions and quality
+/// specified by the `ThumbnailQuality` enum.
+/// 
+/// # Arguments
+/// * `source_path` - Path to the original image file
+/// * `quality` - Quality preset (Preview or Standard)
+/// * `cache_dir` - Directory where the thumbnail will be saved
+/// 
+/// # Returns
+/// The path to the generated thumbnail file.
+/// 
+/// # Behavior
+/// - Creates the cache directory if it doesn't exist
+/// - Skips generation if thumbnail already exists (cached)
+/// - Uses Lanczos3 filtering for high-quality resizing
+/// - Saves as JPEG with quality level from `ThumbnailQuality`
+/// - Uses async tasks for blocking I/O operations
+/// 
+/// # Errors
+/// Returns an error if:
+/// - The source image cannot be opened
+/// - The cache directory cannot be created
+/// - The thumbnail file cannot be written
 pub async fn generate_thumbnail_with_quality(
     source_path: &Path,
     quality: ThumbnailQuality,
@@ -145,7 +196,18 @@ pub async fn generate_thumbnail_with_quality(
     Ok(thumbnail_path)
 }
 
-/// Generate a thumbnail for an image file (standard quality)
+/// Generates a standard quality thumbnail for an image file.
+/// 
+/// This is a convenience wrapper around `generate_thumbnail_with_quality`
+/// that uses the Standard quality preset. For more control over quality,
+/// use `generate_thumbnail_with_quality` directly.
+/// 
+/// # Arguments
+/// * `source_path` - Path to the original image file
+/// * `config` - Thumbnail configuration (dimensions, quality, cache directory)
+/// 
+/// # Returns
+/// The path to the generated thumbnail file.
 pub async fn generate_thumbnail(
     source_path: &Path,
     config: &ThumbnailConfig,
@@ -158,7 +220,21 @@ pub async fn generate_thumbnail(
     .await
 }
 
-/// Generate thumbnail filename from source path with quality suffix
+/// Generates a unique filename for a thumbnail based on the source image path.
+/// 
+/// The filename is a hash of the source path plus a quality suffix, ensuring:
+/// - Same source image always gets the same thumbnail filename
+/// - Different quality levels get different filenames
+/// - No file system path length limitations
+/// 
+/// # Arguments
+/// * `source_path` - Path to the original image
+/// * `quality` - Quality level that determines the suffix
+/// 
+/// # Returns
+/// A filename in the format: `{hash}{suffix}.jpg`
+/// - Preview: `abc123_preview.jpg`
+/// - Standard: `abc123.jpg`
 fn generate_thumbnail_filename_with_quality(source_path: &Path, quality: &ThumbnailQuality) -> Result<String> {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -175,12 +251,21 @@ fn generate_thumbnail_filename_with_quality(source_path: &Path, quality: &Thumbn
     Ok(format!("{:x}{}.jpg", hash, suffix))
 }
 
-/// Generate thumbnail filename from source path (backward compatibility)
+/// Legacy function for generating standard quality thumbnail filenames.
+/// Maintained for backward compatibility.
 fn generate_thumbnail_filename(source_path: &Path) -> Result<String> {
     generate_thumbnail_filename_with_quality(source_path, &ThumbnailQuality::Standard)
 }
 
-/// Check if a thumbnail exists for a given source file
+/// Checks if a standard quality thumbnail already exists for the given source file.
+/// 
+/// # Arguments
+/// * `source_path` - Path to the original image
+/// * `config` - Thumbnail configuration containing the cache directory
+/// 
+/// # Returns
+/// - `Some(PathBuf)` if the thumbnail exists
+/// - `None` if the thumbnail doesn't exist
 pub async fn thumbnail_exists(source_path: &Path, config: &ThumbnailConfig) -> Result<Option<PathBuf>> {
     let thumbnail_filename = generate_thumbnail_filename(source_path)?;
     let thumbnail_path = config.cache_dir.join(&thumbnail_filename);

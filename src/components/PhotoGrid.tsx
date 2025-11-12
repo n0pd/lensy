@@ -3,7 +3,6 @@ import { invoke } from "@tauri-apps/api/tauri";
 import { convertFileSrc } from "@tauri-apps/api/tauri";
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowUpDown,
   Calendar,
@@ -32,6 +31,18 @@ import {
 type SortOrder = "newest" | "oldest" | "filename";
 type GridDensity = "compact" | "normal" | "comfortable";
 
+/**
+ * Main photo grid component displaying VRChat screenshots.
+ * 
+ * Features:
+ * - Paginated photo loading with infinite scroll
+ * - Real-time thumbnail generation with event listeners
+ * - Filtering by date range
+ * - Sorting (newest, oldest, filename)
+ * - Grid density adjustment
+ * - Photo statistics display
+ * - Detail modal for individual photos
+ */
 export function PhotoGrid() {
   const [photos, setPhotos] = useState<PhotoSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -44,7 +55,7 @@ export function PhotoGrid() {
   const [dateFrom, setDateFrom] = useState<string>("");
   const [dateTo, setDateTo] = useState<string>("");
   const [gridDensity, setGridDensity] = useState<GridDensity>("normal");
-  const [totalCount, setTotalCount] = useState(0);
+  const [, setTotalCount] = useState(0);
   const [stats, setStats] = useState<PhotoStats | null>(null);
   const [hasMore, setHasMore] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -54,7 +65,14 @@ export function PhotoGrid() {
   const INITIAL_BATCH_SIZE = 100; // 初回読み込み件数
   const BATCH_SIZE = 50; // 追加読み込み件数
 
-  // Request preview generation for visible photos
+  /**
+   * Requests preview thumbnail generation for specified photos.
+   * 
+   * Previews are low-quality 64x64 thumbnails generated for fast initial display.
+   * This is called for visible photos to provide immediate visual feedback.
+   * 
+   * @param photoIds - Array of photo IDs to generate previews for
+   */
   const requestPreviewsForPhotos = useCallback(async (photoIds: number[]) => {
     if (photoIds.length === 0) return;
 
@@ -65,7 +83,15 @@ export function PhotoGrid() {
     }
   }, []);
 
-  // Request thumbnail generation for all photos (background)
+  /**
+   * Requests standard quality thumbnail generation for specified photos.
+   * 
+   * Standard thumbnails are 200x200 high-quality images generated in the background.
+   * This is typically called after previews are displayed, with a slight delay
+   * to prioritize preview generation.
+   * 
+   * @param photoIds - Array of photo IDs to generate thumbnails for
+   */
   const requestThumbnailsForPhotos = useCallback(async (photoIds: number[]) => {
     if (photoIds.length === 0) return;
 

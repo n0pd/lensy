@@ -11,11 +11,19 @@ use crate::ingest;
 use crate::log_monitor::{LogMonitor, LogMonitorConfig, LogMonitorError};
 use crate::osc::{OscListener, OscListenerConfig, OscListenerError};
 
+/// Central application state managing all background services.
+/// 
+/// This struct coordinates the lifecycle of:
+/// - Database connection pool
+/// - OSC listener (UDP server for camera parameters)
+/// - Log monitor (file watcher for VRChat logs)
+/// - Photo ingest task (correlates log events with OSC data)
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<AppStateInner>,
 }
 
+/// Inner state wrapped in Arc for thread-safe sharing.
 struct AppStateInner {
     database: Database,
     osc_listener: Arc<OscListener>,
@@ -24,6 +32,15 @@ struct AppStateInner {
 }
 
 impl AppState {
+    /// Initializes the application state with default configuration.
+    /// 
+    /// Creates:
+    /// - SQLite database connection pool
+    /// - OSC listener (not started)
+    /// - Log monitor (not started)
+    /// 
+    /// # Errors
+    /// Returns an error if the database cannot be opened or initialized.
     pub fn initialize() -> Result<Self> {
         let database = Database::open_default().context("failed to open application database")?;
         let osc_listener = Arc::new(OscListener::new(OscListenerConfig::default()));
@@ -39,18 +56,22 @@ impl AppState {
         })
     }
 
+    /// Returns a reference to the database connection pool.
     pub fn database(&self) -> &Database {
         &self.inner.database
     }
 
+    /// Returns a cloned Arc to the OSC listener.
     pub fn osc_listener(&self) -> Arc<OscListener> {
         Arc::clone(&self.inner.osc_listener)
     }
 
+    /// Returns a cloned Arc to the log monitor.
     pub fn log_monitor(&self) -> Arc<LogMonitor> {
         Arc::clone(&self.inner.log_monitor)
     }
 
+    /// Returns the current status of all monitoring services.
     pub fn monitoring_status(&self) -> MonitoringStatus {
         let osc_listener = &self.inner.osc_listener;
         let log_monitor = &self.inner.log_monitor;
@@ -63,6 +84,17 @@ impl AppState {
         }
     }
 
+    /// Starts all background services (OSC listener, log monitor, ingest task).
+    /// 
+    /// Safe to call multiple times - already-running services are not restarted.
+    /// 
+    /// # Behavior
+    /// 1. Starts OSC listener (UDP server on port 9001)
+    /// 2. Starts log monitor (file watcher for VRChat logs)
+    /// 3. Starts photo ingest task (correlates log events with OSC snapshots)
+    /// 
+    /// # Errors
+    /// Returns an error if either service fails to start (except AlreadyRunning).
     pub async fn start_services(&self) -> Result<()> {
         match self.inner.osc_listener.start().await {
             Ok(()) => info!("OSC listener started"),
@@ -83,6 +115,13 @@ impl AppState {
         Ok(())
     }
 
+    /// Stops all background services gracefully.
+    /// 
+    /// Aborts the photo ingest task and stops both the log monitor and OSC listener.
+    /// Waits for services to shut down cleanly.
+    /// 
+    /// # Errors
+    /// Returns an error if either the log monitor or OSC listener fails to stop.
     pub async fn stop_services(&self) -> Result<()> {
         let ingest_handle = { self.inner.photo_ingest_task.lock().take() };
         if let Some(handle) = ingest_handle {
@@ -106,6 +145,15 @@ impl AppState {
         Ok(())
     }
 
+    /// Ensures the photo ingest background task is running.
+    /// 
+    /// Creates a task that:
+    /// 1. Subscribes to log events from the log monitor
+    /// 2. Retrieves camera snapshots from the OSC listener
+    /// 3. Correlates events with snapshots
+    /// 4. Ingests photos into the database
+    /// 
+    /// Safe to call multiple times - does nothing if task is already running.
     fn ensure_photo_ingest_task(&self) {
         let mut guard = self.inner.photo_ingest_task.lock();
         if guard.is_some() {
@@ -147,6 +195,7 @@ impl AppState {
     }
 }
 
+/// Status information for all monitoring services.
 #[derive(Clone, Debug, Serialize)]
 pub struct MonitoringStatus {
     pub osc_running: bool,
